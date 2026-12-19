@@ -6,7 +6,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from . import board, catalogue, checks, library, review, tools
+from . import board, catalogue, checks, kicad_assets, library, review, tools
 
 
 def parser() -> argparse.ArgumentParser:
@@ -24,6 +24,10 @@ def parser() -> argparse.ArgumentParser:
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="check installed tools without network access")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
+    for kind in ("symbol", "footprint"):
+        assets = commands.add_parser(kind, help=f"find installed KiCad {kind}s")
+        find = assets.add_subparsers(dest="action", required=True).add_parser("search")
+        find.add_argument("query", nargs="+", help="library or asset name, up to 50 results")
     boards = commands.add_parser("board", help="inspect or initialize a board")
     actions = boards.add_subparsers(dest="action", required=True)
     actions.add_parser("status", help="show project, Git and library state")
@@ -67,7 +71,6 @@ def parser() -> argparse.ArgumentParser:
         "voltage",
         "power",
         "dielectric",
-        "footprint",
         "description",
         "spec",
         "manufacturer",
@@ -77,6 +80,13 @@ def parser() -> argparse.ArgumentParser:
         "license",
     ):
         new.add_argument("--" + option)
+    new.add_argument("--footprint", help="shared name, Library:Name or path to .kicad_mod")
+    new.add_argument("--footprint-name", help="new shared name for an imported footprint")
+    new.add_argument(
+        "--symbol",
+        help="Library:Name or path to .kicad_sym (default for passives: Device:R or Device:C)",
+    )
+    new.add_argument("--symbol-name", help="select a symbol in a downloaded .kicad_sym")
     new.add_argument("--dry-run", action="store_true")
     for action, help_text in (
         ("check", "validate each selection independently"),
@@ -130,6 +140,8 @@ def part_command(args):
 def execute(args: argparse.Namespace) -> dict:
     if args.command == "doctor":
         return tools.doctor()
+    if args.command in ("symbol", "footprint"):
+        return kicad_assets.search(args.command + "s", " ".join(args.query))
     if args.command == "part":
         return part_command(args)
     root = board.repository(args.directory)

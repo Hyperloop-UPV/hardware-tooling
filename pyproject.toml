@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "hlupv-hardware"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local engineering tools for Hyperloop UPV KiCad boards"
 readme = "README.md"
 requires-python = ">=3.12"

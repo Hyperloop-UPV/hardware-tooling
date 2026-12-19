@@ -23,6 +23,13 @@ the default KiCad 10 installation under Program Files. Set `HW_KICAD_CLI` to
 the executable's full path to select another installation. GitHub CLI and
 ngspice are optional. Diagnostics work offline and do not test account access.
 
+`doctor` also locates the installed KiCad 10 symbols, footprints and 3D models.
+These are optional for ordinary board operations. For custom installations,
+set `KICAD10_SYMBOL_DIR`, `KICAD10_FOOTPRINT_DIR` and `KICAD10_3DMODEL_DIR`
+in the shell to the corresponding **official** library directories. Otherwise
+the CLI checks `share/kicad` under the installation prefix and standard
+Linux locations. It does not read KiCad's graphical path preferences.
+
 ## Initialize a new design
 
 Create a repository from the template, clone it and close KiCad. From the
@@ -101,23 +108,56 @@ from the pinned `v0.1.0` commit in the clone, ignoring edits to library tools.
 
 ### Create and inspect
 
-These are synthetic examples. Supply the actual engineering requirements,
-footprint name and CAD provenance for each draft.
+Search the shared catalogue first. The other searches work outside a Git
+checkout and show up to 50 matching installed identifiers plus the total.
+These examples preview drafts; choose actual requirements from your circuit.
 
 ```sh
 hw part search "10k 0603"
-hw part new resistor --value 10k --package 0603 --tolerance 10 --power 100mW --voltage 50V --footprint Test_R --dry-run
-hw part new capacitor --value 4u7 --package 0805 --tolerance 10 --voltage 25V --dielectric X7R --footprint Test_C --dry-run
-hw part new --description "Synthetic device" --manufacturer Example --mpn TEST-123 --datasheet https://example.invalid/test --footprint Test_Device --dry-run
+hw symbol search Device:R
+hw footprint search Resistor_SMD 0603
+hw part new resistor --value 10k --package 0603 --tolerance 10 --power 100mW --voltage 50V --dry-run
+hw part new capacitor --value 4u7 --package 0805 --tolerance 10 --voltage 25V --dielectric X7R --dry-run
 hw part status
 ```
 
-Remove `--dry-run` to write the revision 1 record and, for passives, the
-two-pin symbol. Pass `--source` and `--license` or finish provenance in the
-record. Check licenses for both assets. `other` (default) accepts `--spec`
-for a custom purchasing specification. Author its standalone symbol in
-KiCad with the record's fields. Draw any missing land pattern in the
-authoring clone. The CLI never infers safe ratings or pads from package size.
+Remove `--dry-run` to write a revision 1 draft. For ordinary chip resistors
+and ceramic capacitors, `new` imports `Device:R` or `Device:C`. It looks
+first for one shared nominal footprint such as `R_0603_1608Metric`, then
+in KiCad's `Resistor_SMD` or `Capacitor_SMD` library. Package codes here
+are imperial. Hand-solder and specialized variants require explicit selection.
+The CLI never guesses ratings or chooses between ambiguous footprints.
+
+### Select or import CAD
+
+| Input to `hw part new` | Meaning |
+|---|---|
+| `--footprint R_0603_1608Metric` | Use an existing shared name, or reserve the name for manual drawing. |
+| `--footprint Resistor_SMD:R_0603_1608Metric` | Copy this installed footprint, including its 3D reference. Existing different geometry stops the import. |
+| `--symbol Device:R_Small` | Use the selected installed symbol. |
+| `--symbol ./vendor.kicad_sym --symbol-name Example` | Select a downloaded symbol. Omit the name only for a single-symbol file. |
+| `--footprint ./vendor.kicad_mod --footprint-name Example` | Import a downloaded footprint. The optional new name changes the library identifier only. |
+
+```sh
+hw part new --manufacturer Example --mpn TEST-123 --datasheet https://example.invalid/test --symbol ./vendor.kicad_sym --symbol-name Test --footprint ./vendor.kicad_mod --source "Example CAD rev 3" --license "Example license" --dry-run
+```
+
+Use the actual source and redistribution terms for downloaded files. The
+two flags apply to both downloaded assets; check each record before sharing.
+For official `Library:Name` imports the CLI records KiCad attribution, the
+[library license](https://www.kicad.org/libraries/license/) and a SHA-256
+digest of the upstream file. Use file paths for third-party or modified
+libraries. Review redistribution rights before publishing. Input file paths
+are relative to the shell's working directory.
+
+Each import keeps one standalone symbol with its original graphics and
+pin layout. The tool resolves inherited properties within the source library,
+renames units and sets catalogue fields. Unsupported inheritance needs a
+standalone export. Footprints are shared; model files are never copied.
+Review model paths, orientation, pins and pads against the package drawing.
+`other` (default) accepts `--spec` for a custom purchasing specification.
+Omit `--symbol` on `other` for manual symbol authoring. Complete any missing
+CAD files and record fields in the authoring clone before `hw part check`.
 
 IDs are generated locally. Search by description, footprint, MPN, manufacturer,
 ID or value. Commands accept full IDs, unique prefixes (at least four characters)
