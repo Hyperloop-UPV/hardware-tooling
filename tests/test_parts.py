@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -173,6 +174,16 @@ class DraftWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(HardwareError, "already listed"):
             self.hw(*args)
         self.assertFalse(self.hw("part", "check", "TEST-123")["ok"])
+
+    def test_snapshot_with_noncanonical_temp_directory(self):
+        # Exercise path normalization without requiring Windows symlink privileges.
+        scratch = self.author.parent / "scratch"
+        scratch.mkdir()
+        alias = scratch / ".."
+        with patch.object(review, "TemporaryDirectory", return_value=nullcontext(str(alias))):
+            result = self.hw("part", "check", self.a)
+        self.assertTrue(result["ok"], result)
+        self.assertFalse((alias / "candidate").exists())
 
     def test_independent_snapshots_and_rebuild(self):
         unrelated = self.author / "parts/HLUPV-UNFINISHED/1.json"

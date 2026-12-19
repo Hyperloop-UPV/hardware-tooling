@@ -145,7 +145,9 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
         if set(changed) - {p.as_posix() for p in allowed}:
             raise HardwareError(f"{ref} has unrelated changes. Inspect the part branch.")
     with TemporaryDirectory() as temp:
-        candidate = Path(temp) / "candidate"
+        # Windows TEMP can use an 8.3 alias. Resolve the parent once so safe_path
+        # still rejects links inside the worktree without rejecting the root.
+        candidate = Path(temp).resolve() / "candidate"
         git(root, "worktree", "add", "--detach", str(candidate), base, timeout=120)
         try:
             for path, data in files.items():
