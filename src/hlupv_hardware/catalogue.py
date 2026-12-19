@@ -6,7 +6,8 @@ import re
 import secrets
 from pathlib import Path
 
-from .passives import Passive, compare, quantity, symbol
+from . import kicad_assets
+from .passives import Passive, compare, quantity
 from .tools import HardwareError, git
 
 SYMBOLS = Path("symbols/HLUPV_Parts.kicad_symdir")
@@ -166,31 +167,44 @@ def new(root, args):
         )
     elif any((args.value, args.package, args.tolerance, args.voltage, args.power, args.dielectric)):
         raise HardwareError("Use --spec or an exact manufacturer and MPN for 'other'.")
-    if not args.footprint:
+    symbol_ref = args.symbol
+    fp_ref = args.footprint
+    if spec:
+        symbol_ref = symbol_ref or ("Device:R" if spec.kind == "resistor" else "Device:C")
+        fp_ref = fp_ref or kicad_assets.standard_footprint(spec, {p["footprint"] for p in items})
+    if args.symbol_name and not args.symbol:
+        raise HardwareError("--symbol-name requires --symbol FILE.kicad_sym.")
+    if not fp_ref:
         raise HardwareError(
             "Choose --footprint NAME; package alone does not determine pad geometry."
         )
-    record_path, symbol_path, fp_path = paths(identifier, 1, args.footprint)
-    existing = [p for p in items if p["footprint"] == args.footprint]
-    fp_origin = (
-        existing[0].get("provenance", {}).get("footprint", {})
-        if existing
-        else {
-            "source": args.source or "",
-            "license": args.license or "",
-        }
-    )
+    manual = {"source": args.source or "", "license": args.license or ""}
+    fp_name, fp_data, fp_origin = fp_ref, None, manual
+    if ":" in fp_ref or fp_ref.lower().endswith(".kicad_mod"):
+        fp_name, fp_data, fp_origin = kicad_assets.footprint(fp_ref, args)
+    elif args.footprint_name:
+        raise HardwareError("--footprint-name requires an imported footprint.")
+    record_path, symbol_path, fp_path = paths(identifier, 1, fp_name)
+    existing = [p for p in items if p["footprint"] == fp_name]
+    target = safe_path(root, fp_path)
+    if target.exists() and fp_data is not None:
+        if target.read_bytes().replace(b"\r\n", b"\n") != fp_data:
+            raise HardwareError(
+                f"Different land pattern already exists: {fp_name}. Review it before reuse."
+            )
+        fp_data = None
+    if existing:
+        fp_origin = existing[0]["provenance"]["footprint"]
+        if not target.is_file():
+            raise HardwareError(f"Restore the missing shared footprint first: {fp_path}")
     record = {
         "schema_version": 1,
         "part_id": identifier,
         "revision": 1,
         "description": spec.specification() if spec else args.description or "",
-        "footprint": args.footprint,
+        "footprint": fp_name,
         "provenance": {
-            "symbol": {
-                "source": "Hyperloop UPV hw: two-pin passive" if spec else args.source or "",
-                "license": args.license or "",
-            },
+            "symbol": manual,
             "footprint": fp_origin,
         },
     }
@@ -212,9 +226,14 @@ def new(root, args):
         for item in existing:
             if spec == Passive.from_record(item):
                 raise HardwareError(f"Existing specification: {label(item)}.")
-    files = {record_path: json.dumps(record, indent=2, ensure_ascii=False) + "\n"}
-    if spec:
-        files[symbol_path] = symbol(record, spec)
+    files = {}
+    if symbol_ref:
+        files[symbol_path], record["provenance"]["symbol"] = kicad_assets.symbol(
+            symbol_ref, args, record, spec
+        )
+    if fp_data is not None:
+        files[fp_path] = fp_data
+    files[record_path] = (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
     for path in files:
         if safe_path(root, path).exists():
             raise HardwareError(f"Already exists: {path}")
@@ -223,28 +242,34 @@ def new(root, args):
         for p in (symbol_path, fp_path)
         if p not in files and not safe_path(root, p).is_file()
     ]
-    if (
-        not args.license
-        or not fp_origin.get("source")
-        or not fp_origin.get("license")
-        or not spec
-        and (not args.source or not args.description)
+    if not record["description"] or any(
+        not origin.get(key)
+        for origin in record["provenance"].values()
+        for key in ("source", "license")
     ):
         missing.append("complete description and CAD provenance in the record")
     if not record.get("manufacturer_parts") and not record.get("purchase_spec"):
         missing.append("complete purchase_spec in the record")
     if not args.dry_run:
-        for path, content in files.items():
-            destination = root / path
-            destination.parent.mkdir(exist_ok=True, parents=True)
-            with destination.open("x", encoding="utf-8", newline="\n") as out:
-                out.write(content)
+        created = []
+        try:
+            for path, content in files.items():
+                destination = root / path
+                destination.parent.mkdir(exist_ok=True, parents=True)
+                with destination.open("xb") as out:
+                    created.append(destination)
+                    out.write(content)
+        except OSError:
+            for destination in reversed(created):
+                destination.unlink(missing_ok=True)
+            raise
     return {
         "action": "preview" if args.dry_run else "created draft",
         "part": label(record),
         "record": str(record_path),
         "symbol": str(symbol_path),
         "footprint": str(fp_path),
+        "provenance": record["provenance"],
         "remaining": missing,
     }
 

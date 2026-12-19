@@ -62,6 +62,36 @@ def kicad() -> tuple[str, str]:
     return path, version
 
 
+ASSET_DIRS = {
+    "symbols": ("KICAD10_SYMBOL_DIR", "*.kicad_sym"),
+    "footprints": ("KICAD10_FOOTPRINT_DIR", "*.pretty"),
+    "3dmodels": ("KICAD10_3DMODEL_DIR", "*.3dshapes"),
+}
+
+
+def asset_dir(kind: str) -> Path:
+    variable, pattern = ASSET_DIRS[kind]
+    if override := os.environ.get(variable):
+        candidates = [Path(override).expanduser()]
+    else:
+        candidates = []
+        try:
+            prefix = Path(kicad_path()).resolve().parent.parent
+            candidates.append(prefix / "share/kicad" / kind)
+        except HardwareError:
+            pass
+        if os.name != "nt":
+            candidates.extend(
+                Path(base) / kind for base in ("/usr/local/share/kicad", "/usr/share/kicad")
+            )
+    for path in candidates:
+        if path.is_dir() and any(
+            item.is_file() if kind == "symbols" else item.is_dir() for item in path.glob(pattern)
+        ):
+            return path.resolve()
+    raise HardwareError(f"Install KiCad 10 {kind} or set {variable} to their directory.")
+
+
 def doctor() -> dict:
     ok = True
     checks = {}
@@ -83,4 +113,9 @@ def doctor() -> dict:
             if not optional:
                 ok = False
             checks[tool] = f"{'optional' if optional else 'error'}: {exc}"
+    for kind in ASSET_DIRS:
+        try:
+            checks[kind] = str(asset_dir(kind))
+        except HardwareError as exc:
+            checks[kind] = f"optional: {exc}"
     return {"ok": ok, **checks}

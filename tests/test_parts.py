@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from test_core import new_repo
 
-from hlupv_hardware import catalogue, cli, drafts, library, passives, review
+from hlupv_hardware import catalogue, cli, drafts, library, passives, review, tools
 from hlupv_hardware.tools import HardwareError, git, run
 
 
@@ -96,6 +96,38 @@ class DraftWorkflow(unittest.TestCase):
         git(self.board, "add", ".")
         git(self.board, "commit", "-m", "fixture board")
         self.enterContext(patch.dict(os.environ, {"HW_ECAD_LIBRARY": str(self.author)}))
+        # CI has no KiCad installation. Use a tiny synthetic library with two
+        # independently selectable symbols and a derived symbol.
+        self.installed = root / "KiCad 10" / "share/kicad"
+        for kind, (variable, _) in tools.ASSET_DIRS.items():
+            path = self.installed / kind
+            path.mkdir(parents=True)
+            self.enterContext(patch.dict(os.environ, {variable: str(path)}))
+        self.device = self.installed / "symbols/Device.kicad_sym"
+        self.device.write_text(
+            """(kicad_symbol_lib (version 20251024)
+  (symbol "R"
+    (property "Reference" "R" (at 0 0 0))
+    (property "Value" "R" (at 0 0 0))
+    (property "Description" "Example (test) symbol")
+    (symbol "R_0_1" (rectangle (start -1 1) (end 1 -1)))
+    (symbol "R_1_1"
+      (pin passive line (at 0 2.54 270) (length 1.27) (name "~") (number "1"))
+      (pin passive line (at 0 -2.54 90) (length 1.27) (name "~") (number "2"))))
+  (symbol "C" (extends "R") (property "Reference" "C") (embedded_fonts no))
+  (symbol "Derived" (extends "C") (property "Value" "FixtureDevice"))
+)""",
+            encoding="utf-8",
+        )
+        self.nominal = self.installed / "footprints/Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod"
+        self.nominal.parent.mkdir()
+        self.nominal.write_bytes(
+            b'(footprint "R_0603_1608Metric" (pad "1" smd rect) (pad "2" smd rect) (model "${KICAD10_3DMODEL_DIR}/Fixture.3dshapes/Test.step"))\n'
+        )
+        self.nominal.with_name("R_0603_1608Metric_HandSolder.kicad_mod").write_text(
+            '(footprint "R_0603_1608Metric_HandSolder")'
+        )
+        (self.installed / "3dmodels/Fixture.3dshapes").mkdir()
         self.fp = self.author / catalogue.FOOTPRINTS / "Test.kicad_mod"
         self.fp.parent.mkdir(parents=True, exist_ok=True)
         self.fp.write_bytes(b'(footprint "Test" (pad "1" smd rect) (pad "2" smd rect))\n')
@@ -174,6 +206,135 @@ class DraftWorkflow(unittest.TestCase):
         with self.assertRaisesRegex(HardwareError, "already listed"):
             self.hw(*args)
         self.assertFalse(self.hw("part", "check", "TEST-123")["ok"])
+
+    def test_discover_and_search(self):
+        for kind in tools.ASSET_DIRS:
+            self.assertEqual(tools.asset_dir(kind), self.installed / kind)
+        with (
+            patch.dict(os.environ, {v: "" for v, _ in tools.ASSET_DIRS.values()}),
+            patch.object(
+                tools,
+                "kicad_path",
+                return_value=str(self.installed.parents[1] / "bin/kicad-cli.exe"),
+            ),
+        ):
+            self.assertEqual(tools.asset_dir("symbols"), self.device.parent)
+        self.assertEqual(self.hw("symbol", "search", "device:r")["matches"], ["Device:R"])
+        self.assertEqual(self.hw("footprint", "search", "0603")["count"], 2)
+        with (
+            patch.dict(os.environ, {"KICAD10_SYMBOL_DIR": str(self.installed / "missing")}),
+            self.assertRaisesRegex(HardwareError, "KICAD10_SYMBOL_DIR"),
+        ):
+            self.hw("symbol", "search", "R")
+
+    def test_nominal_import_and_reuse(self):
+        args = (
+            "part",
+            "new",
+            "resistor",
+            "--value",
+            "4k7",
+            "--voltage",
+            "25V",
+            "--tolerance",
+            "1",
+            "--package",
+            "0603",
+            "--power",
+            "100mW",
+        )
+        preview = self.hw(*args, "--dry-run")
+        self.assertFalse((self.author / preview["footprint"]).exists())
+        first = self.hw(*args)
+        self.assertFalse(first["remaining"])
+        footprint = self.author / first["footprint"]
+        self.assertEqual(footprint.read_bytes(), self.nominal.read_bytes())
+        self.assertIn("Resistor_SMD:R_0603_1608Metric", first["provenance"]["footprint"]["source"])
+        self.assertIn("Device:R", first["provenance"]["symbol"]["source"])
+        self.assertIn("CC-BY-SA", first["provenance"]["symbol"]["license"])
+        symbol = (self.author / first["symbol"]).read_text()
+        self.assertIn("(rectangle (start -1 1) (end 1 -1))", symbol)
+        self.assertIn("(pin passive line (at 0 2.54 270)", symbol)
+        self.assertNotIn("FixtureDevice", symbol)
+        self.nominal.write_bytes(self.nominal.read_bytes() + b"\n")
+        with self.assertRaisesRegex(HardwareError, "Different land pattern"):
+            self.hw(*args, "--footprint", "Resistor_SMD:R_0603_1608Metric")
+        self.nominal.unlink()
+        second = self.hw(*args, "--value", "2k2")
+        self.assertEqual(second["footprint"], first["footprint"])
+        self.assertEqual(second["provenance"]["footprint"], first["provenance"]["footprint"])
+        self.assertEqual(self.hw("library", "add", first["part"], second["part"])["files"], 5)
+
+    def test_downloaded_files_and_inheritance(self):
+        args = (
+            "part",
+            "new",
+            "--symbol",
+            str(self.device),
+            "--footprint",
+            str(self.nominal),
+            "--mpn",
+            "TEST-456",
+            "--manufacturer",
+            "Example",
+            "--description",
+            'Synthetic "part"',
+            "--datasheet",
+            "https://example.invalid/test",
+        )
+        with self.assertRaisesRegex(HardwareError, "--license"):
+            self.hw(*args)
+        args += ("--source", "Synthetic download", "--license", "Test only")
+        with self.assertRaisesRegex(HardwareError, "--symbol-name"):
+            self.hw(*args)
+        result = self.hw(*args, "--symbol-name", "Derived", "--footprint-name", "Renamed")
+        self.assertEqual(
+            (self.author / result["footprint"]).read_bytes(),
+            self.nominal.read_bytes().replace(
+                b'footprint "R_0603_1608Metric"', b'footprint "Renamed"'
+            ),
+        )
+        symbol = (self.author / result["symbol"]).read_text()
+        self.assertNotIn("(extends", symbol)
+        self.assertIn('(property "Reference" "C"', symbol)
+        self.assertIn('(property "Value" "FixtureDevice"', symbol)
+        self.assertIn('(property "MPN" "TEST-456"', symbol)
+        self.assertIn(
+            hashlib.sha256(self.device.read_bytes()).hexdigest(),
+            result["provenance"]["symbol"]["source"],
+        )
+        self.assertEqual(result["provenance"]["footprint"]["license"], "Test only")
+        check = self.hw("part", "check", result["part"])
+        self.assertTrue(check["ok"], check)
+
+    def test_ambiguous_package_and_invalid_sources_leave_no_files(self):
+        before = git(self.author, "status", "--short", "-uall")
+        self.nominal.with_name("R_0603_0000Metric.kicad_mod").touch()
+        with self.assertRaisesRegex(HardwareError, "unique"):
+            self.hw(
+                "part",
+                "new",
+                "resistor",
+                "--package",
+                "0603",
+                "--value",
+                "220R",
+                "--power",
+                "100mW",
+                "--tolerance",
+                "1",
+                "--voltage",
+                "25V",
+            )
+        self.device.write_text(
+            '(kicad_symbol_lib (version 20251024) (symbol "Bad" (extends "Bad")))'
+        )
+        for ref in ("Device:Bad", "Device:Absent", "../Device:R"):
+            with self.assertRaises(HardwareError):
+                self.hw(
+                    "part", "new", "--symbol", ref, "--footprint", "Resistor_SMD:R_0603_1608Metric"
+                )
+        self.assertEqual(git(self.author, "status", "--short", "-uall"), before)
 
     def test_snapshot_with_noncanonical_temp_directory(self):
         # Exercise path normalization without requiring Windows symlink privileges.
