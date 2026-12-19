@@ -25,4 +25,14 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - run: uv run --locked hw --version
+      - name: Provide the pinned catalogue validator for integration tests
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: Hyperloop-UPV/ecad-library
+          ref: debc22a2d10f8c9a405ae4e9ea37cc3a48283526
+          path: .test-library
+          fetch-depth: 0
+          persist-credentials: false
       - run: uv run --locked python -m unittest discover -s tests -v
+        env:
+          HW_TEST_ECAD: .test-library

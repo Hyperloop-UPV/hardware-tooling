@@ -1,0 +1,338 @@
+"""Synthetic, disposable repositories. No GitHub writes or live approvals."""
+
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+from test_core import new_repo
+
+from hlupv_hardware import catalogue, cli, drafts, library, passives, review
+from hlupv_hardware.tools import HardwareError, git, run
+
+
+class Specifications(unittest.TestCase):
+    def test_notation(self):
+        for raw, unit, expected in (
+            ("4k7", "R", "4700"),
+            ("2R2", "R", "2.2"),
+            ("10 kΩ", "R", "10000"),
+            ("2mOhm", "R", ".002"),
+            ("2M", "R", "2000000"),
+            ("0R", "R", "0"),
+            ("4u7", "F", ".0000047"),
+            ("100nF", "F", ".0000001"),
+            ("100mW", "W", ".1"),
+        ):
+            with self.subTest(raw=raw):
+                result = passives.quantity(raw, unit)
+                self.assertEqual(result, Decimal(expected))
+                self.assertEqual(passives.quantity(passives.display(result, unit), unit), result)
+        for raw in ("100W", "1R1", "-12V", "0", "nan", "10kV extra"):
+            with self.assertRaises(HardwareError):
+                passives.quantity(raw, "V")
+
+    def test_direction_and_unknown_constraints(self):
+        def part(tol, power="100mW", voltage="50V", fp="Test"):
+            spec = passives.Passive.parse("resistor", "10k", "0603", tol, voltage, power)
+            return {"purchase_spec": spec.specification(), "footprint": fp}
+
+        req, better = part("10%"), part("1")
+        self.assertEqual(passives.compare(req, better), "meets listed requirements")
+        for weaker in [req, part("1", "63mW"), part("1", voltage="25V"), part("1", fp="Other")]:
+            self.assertEqual(passives.compare(better, weaker), "incompatible")
+        for custom in [
+            dict(better, manufacturer_parts=[{"mpn": "TEST"}]),
+            dict(better, purchase_spec=better["purchase_spec"] + "; pulse-rated"),
+            {},
+        ]:
+            self.assertEqual(passives.compare(req, custom), "unknown")
+
+    def test_ambiguous_revision_and_prefix(self):
+        items = [{"part_id": "HLUPV-TESTA", "revision": n} for n in [1, 2]]
+        items.append({"part_id": "HLUPV-TESTB", "revision": 1})
+        for query in ("TEST", "TESTA", "TEST@1", "HLUPV-", "TES"):
+            with self.assertRaises(HardwareError):
+                catalogue.resolve(items, query)
+        self.assertEqual(catalogue.resolve(items, "testa@2"), items[1])
+
+
+class DraftWorkflow(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        self.board = root / "example board"
+        self.author = root / "author"
+        self.sub = self.board / library.LIBRARY
+        self.lock = self.board / drafts.LOCK
+        self.remote = root / "local.git"
+        new_repo(self.board)
+        new_repo(self.author)
+        source = os.environ.get("HW_TEST_ECAD")
+        if source:
+            git(self.author, "fetch", "--no-tags", str(Path(source).resolve()), review.VERIFIER)
+            git(self.author, "merge", "--ff-only", "FETCH_HEAD")
+        else:
+            # Local offline tests can exercise Git and file handling without ECAD sources.
+            schema = self.author / "schemas/part.schema.json"
+            schema.parent.mkdir()
+            schema.write_text("{}")
+            git(self.author, "add", ".")
+            git(self.author, "commit", "-m", "fixture baseline")
+            self.enterContext(patch.object(review, "validate"))
+        git(self.board, "clone", "--no-hardlinks", str(self.author), library.LIBRARY)
+        git(self.sub, "remote", "set-url", "origin", library.REMOTE)
+        git(self.sub, "switch", "--detach")
+        self.pin = git(self.sub, "rev-parse", "HEAD")
+        (self.board / ".gitmodules").write_text(
+            f'[submodule "{library.LIBRARY}"]\n path = {library.LIBRARY}\n url = {library.REMOTE}\n'
+        )
+        git(self.board, "add", ".")
+        git(self.board, "commit", "-m", "fixture board")
+        self.enterContext(patch.dict(os.environ, {"HW_ECAD_LIBRARY": str(self.author)}))
+        self.fp = self.author / catalogue.FOOTPRINTS / "Test.kicad_mod"
+        self.fp.parent.mkdir(parents=True, exist_ok=True)
+        self.fp.write_bytes(b'(footprint "Test" (pad "1" smd rect) (pad "2" smd rect))\n')
+        self.a = self.resistor("10")
+        self.b = self.resistor("1")
+
+    def hw(self, *args):
+        return cli.execute(cli.parser().parse_args(["-C", str(self.board), *args]))
+
+    def resistor(self, tolerance):
+        return self.hw(
+            "part",
+            "new",
+            "resistor",
+            "--value",
+            "10k",
+            "--package",
+            "0603",
+            "--tolerance",
+            tolerance,
+            "--voltage",
+            "50V",
+            "--power",
+            "100mW",
+            "--footprint",
+            "Test",
+            "--source",
+            "Synthetic",
+            "--license",
+            "Test only",
+        )["part"]
+
+    def test_search_create_and_check(self):
+        with self.assertRaisesRegex(HardwareError, "Existing specification"):
+            self.resistor("1%")
+        self.assertEqual(self.hw("part", "search", "10000Ω", "0603")["count"], 2)
+        self.assertEqual(
+            self.hw("part", "compare", self.a, self.b)["result"], "meets listed requirements"
+        )
+        c = self.hw(
+            "part",
+            "new",
+            "capacitor",
+            "--value",
+            "4µ7",
+            "--voltage",
+            "25V",
+            "--dielectric",
+            "X7R",
+            "--package",
+            "0603",
+            "--tolerance",
+            "10",
+            "--footprint",
+            "Test",
+            "--license",
+            "Test only",
+        )
+        self.assertIn('property "Value" "4.7uF"', (self.author / c["symbol"]).read_text())
+        self.assertTrue(self.hw("part", "check", c["part"])["ok"])
+        self.assertFalse(git(self.author, "branch", "--list", "part/*"))
+        args = (
+            "part",
+            "new",
+            "--mpn",
+            "TEST-123",
+            "--manufacturer",
+            "Example",
+            "--datasheet",
+            "https://example.invalid/fixture",
+            "--footprint",
+            "Test",
+        )
+        other = self.hw(*args)
+        self.assertIn(other["part"], self.hw("part", "search", "test-123")["matches"])
+        with self.assertRaisesRegex(HardwareError, "already listed"):
+            self.hw(*args)
+        self.assertFalse(self.hw("part", "check", "TEST-123")["ok"])
+
+    def test_independent_snapshots_and_rebuild(self):
+        unrelated = self.author / "parts/HLUPV-UNFINISHED/1.json"
+        unrelated.parent.mkdir(parents=True)
+        unrelated.write_text("{")
+        git(self.author, "add", str(unrelated))
+        staged = git(self.author, "write-tree")
+        self.hw("library", "add", self.a, "--dry-run")
+        self.assertFalse(self.lock.exists())
+        self.assertFalse(git(self.author, "branch", "--list", "part/*"))
+        self.assertEqual(self.hw("library", "add", self.a, self.b)["files"], 5)
+        self.assertEqual(staged, git(self.author, "write-tree"))
+        self.assertEqual(git(self.sub, "rev-parse", "HEAD"), self.pin)
+        original = self.lock.read_bytes()
+        contents = drafts.check_edits(self.board, self.sub)
+        for row in drafts.dependencies(self.board):
+            self.assertEqual(
+                len(git(self.author, "diff", "--name-only", self.pin, row["commit"]).splitlines()),
+                3,
+            )
+        self.hw("library", "add", self.a)
+        self.assertEqual(self.lock.read_bytes(), original)
+        for path in contents:
+            (self.sub / path).unlink()
+        self.hw("library", "sync")
+        self.assertEqual(drafts.check_edits(self.board, self.sub), contents)
+        self.hw("library", "remove", self.a)
+        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 3)
+        self.hw("library", "remove", self.b)
+        self.assertFalse(self.lock.exists())
+        self.assertFalse(git(self.board, "status", "--short"))
+
+    def test_conflict_and_local_edits(self):
+        self.hw("library", "add", self.a)
+        original = self.lock.read_bytes()
+        self.fp.write_bytes(self.fp.read_bytes() + b"\n")
+        for extra in [("--dry-run",), ()]:
+            with self.assertRaisesRegex(HardwareError, "disagree"):
+                self.hw("library", "add", self.b, *extra)
+        target = self.sub / self.fp.relative_to(self.author)
+        target.write_text("manual edit")
+        with self.assertRaisesRegex(HardwareError, "Edited draft"):
+            self.hw("library", "remove", self.a)
+        self.assertEqual(target.read_text(), "manual edit")
+        self.assertEqual(self.lock.read_bytes(), original)
+
+    def test_missing_object_and_bad_dependency(self):
+        self.hw("library", "add", self.a)
+        row = drafts.dependencies(self.board)[0]
+        for commit in ["0" * 40, "HEAD", "../main"]:
+            self.lock.write_text(json.dumps([dict(row, commit=commit)]))
+            with self.assertRaises(HardwareError):
+                self.hw("library", "sync")
+            self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 3)
+
+    def test_change_land_pattern_without_changing_other_snapshots(self):
+        self.hw("library", "add", self.a, self.b)
+        previous = {catalogue.label(r): r["commit"] for r in drafts.dependencies(self.board)}
+        record = self.author / "parts" / self.a.split("@")[0] / "1.json"
+        symbol = self.author / catalogue.SYMBOLS / (self.a.split("@")[0] + "_R1.kicad_sym")
+        for path in (record, symbol):
+            path.write_bytes(path.read_bytes().replace(b'Test"', b'Revised"'))
+        self.fp.with_name("Revised.kicad_mod").write_bytes(
+            self.fp.read_bytes().replace(b'Test"', b'Revised"')
+        )
+        self.hw("library", "add", self.a)
+        current = {catalogue.label(r): r["commit"] for r in drafts.dependencies(self.board)}
+        self.assertEqual(current[self.b], previous[self.b])
+        self.assertEqual(git(self.author, "rev-parse", current[self.a] + "^"), previous[self.a])
+        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 6)
+        self.assertNotIn(
+            "Test.kicad_mod", git(self.author, "diff", "--name-only", self.pin, current[self.a])
+        )
+
+    def test_protect_staged_list_and_noncanonical_push(self):
+        self.hw("library", "add", self.a)
+        git(self.board, "add", drafts.LOCK.as_posix())
+        with self.assertRaisesRegex(HardwareError, "unstage"):
+            self.hw("library", "add", self.b)
+        git(self.author, "remote", "add", "origin", str(self.remote))
+        self.assertFalse(self.hw("part", "share", self.b)["ok"])
+        self.assertFalse(self.remote.exists())
+        self.assertEqual(len(drafts.dependencies(self.board)), 1)
+
+    def test_submit_independent_branches_and_retry(self):
+        git(self.author, "init", "--bare", str(self.remote))
+        git(self.author, "remote", "add", "origin", str(self.remote))
+
+        def local(root, *args, **kwargs):
+            if args[:2] == ("remote", "get-url"):
+                return library.REMOTE
+            return git(root, *args, **kwargs)
+
+        prs = {}
+
+        def gh(*args, **kwargs):
+            if args[0] != "gh":
+                return run(*args, **kwargs)
+            if args[1] == "auth":
+                return ""
+            head = args[args.index("--head") + 1]
+            if args[2] == "list":
+                return json.dumps([{"url": prs[head]}] if head in prs else [])
+            self.assertNotIn(head, prs)
+            prs[head] = "https://example.invalid/" + head
+            return prs[head]
+
+        with patch.object(review, "git", local), patch.object(review, "run", gh):
+            self.assertTrue(self.hw("part", "submit", self.a, self.b)["ok"])
+            self.assertEqual(len(prs), 2)
+            first, second = list(prs)
+            sha = git(self.remote, "rev-parse", second)
+            record = self.author / "parts" / self.a.split("@")[0] / "1.json"
+            record.write_bytes(record.read_bytes() + b"\n")
+            self.assertTrue(self.hw("part", "submit", self.a, "-m", "Review fix")["ok"])
+            self.assertEqual(git(self.remote, "log", "-1", "--format=%s", first), "Review fix")
+            self.assertEqual(git(self.remote, "rev-parse", second), sha)
+
+    def test_release_transition(self):
+        self.hw("library", "add", self.a, self.b)
+        git(self.board, "add", drafts.LOCK.as_posix())
+        git(self.board, "commit", "-m", "board uses drafts")
+        files = drafts.check_edits(self.board, self.sub)
+        git(self.author, "add", "parts", "symbols", "footprints")
+        git(self.author, "commit", "-m", "synthetic combined release candidate")
+        tag = "v1.0.0"
+        git(self.author, "tag", tag)
+        target = git(self.author, "rev-parse", "HEAD")
+        manifest = {"source_commit": target, "files": {}}
+
+        def offline(root, *args, **kwargs):
+            if args[0] == "fetch":
+                return git(root, "fetch", "--no-tags", str(self.author), args[-1])
+            if args[0] == "add" and fail_staging:
+                raise HardwareError("simulated index lock")
+            return git(root, *args, **kwargs)
+
+        with (
+            patch.object(library, "published", return_value=manifest),
+            patch.object(library, "git", offline),
+        ):
+            with self.assertRaisesRegex(HardwareError, "Missing or changed"):
+                self.hw("library", "update", tag)
+            self.assertTrue(self.lock.exists())
+            self.assertEqual(git(self.sub, "rev-parse", "HEAD"), self.pin)
+            manifest["files"] = {
+                p.as_posix(): hashlib.sha256(d).hexdigest() for p, d in files.items()
+            }
+            fail_staging = True
+            with self.assertRaisesRegex(HardwareError, "index lock"):
+                self.hw("library", "update", tag)
+            self.assertTrue(self.lock.exists())
+            self.assertEqual(drafts.check_edits(self.board, self.sub), files)
+            self.assertEqual(git(self.sub, "rev-parse", "HEAD"), self.pin)
+            fail_staging = False
+            self.hw("library", "update", tag)
+            self.assertFalse(self.lock.exists())
+            self.assertEqual(git(self.sub, "rev-parse", "HEAD"), target)
+            self.assertFalse(git(self.sub, "status", "--short"))
+            self.assertEqual(
+                set(git(self.board, "diff", "--cached", "--name-only").splitlines()),
+                {library.LIBRARY, drafts.LOCK.as_posix()},
+            )

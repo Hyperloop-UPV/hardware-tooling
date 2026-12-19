@@ -6,7 +6,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from . import board, checks, library, tools
+from . import board, catalogue, checks, library, review, tools
 
 
 def parser() -> argparse.ArgumentParser:
@@ -17,9 +17,10 @@ def parser() -> argparse.ArgumentParser:
         dest="directory",
         type=Path,
         default=Path.cwd(),
-        help="run in this board checkout (default: current directory)",
+        help="run in this checkout (default: current directory)",
     )
     cli.add_argument("--json", action="store_true", help="print machine-readable results")
+    cli.add_argument("--workspace", type=Path, help="authoring clone (default: HW_ECAD_LIBRARY)")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="check installed tools without network access")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
@@ -36,19 +37,113 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser("status", help="compare the local checkout with the committed pin")
     sync = actions.add_parser("sync", help="restore the exact library version in HEAD")
     sync.add_argument("--dry-run", action="store_true", help="preview without fetching")
+    for action, help_text in (
+        ("add", "snapshot drafts and rebuild the local preview"),
+        ("remove", "remove drafts from the local preview"),
+    ):
+        edit = actions.add_parser(action, help=help_text)
+        edit.add_argument("parts", nargs="+")
+        edit.add_argument("--dry-run", action="store_true")
+    update = actions.add_parser("update", help="adopt an attested release containing all drafts")
+    update.add_argument("tag", help="explicit release tag, e.g. v0.2.0")
+    update.add_argument("--dry-run", action="store_true", help="check remote evidence only")
+    parts = commands.add_parser("part", help="create and review components in ecad-library")
+    actions = parts.add_subparsers(dest="action", required=True)
+    actions.add_parser("search", help="search catalogue and drafts").add_argument(
+        "query", nargs="+"
+    )
+    actions.add_parser("status", help="show local drafts and snapshot branches")
+    compare = actions.add_parser("compare", help="compare two passive specifications")
+    compare.add_argument("requirement")
+    compare.add_argument("candidate")
+    new = actions.add_parser(
+        "new", help="prepare a draft; complete missing fields and CAD before use"
+    )
+    new.add_argument("kind", choices=("resistor", "capacitor", "other"), nargs="?", default="other")
+    for option in (
+        "value",
+        "package",
+        "tolerance",
+        "voltage",
+        "power",
+        "dielectric",
+        "footprint",
+        "description",
+        "spec",
+        "manufacturer",
+        "mpn",
+        "datasheet",
+        "source",
+        "license",
+    ):
+        new.add_argument("--" + option)
+    new.add_argument("--dry-run", action="store_true")
+    for action, help_text in (
+        ("check", "validate each selection independently"),
+        ("share", "push snapshots without creating pull requests"),
+        ("submit", "push and open or update one pull request per part"),
+    ):
+        op = actions.add_parser(action, help=help_text)
+        op.add_argument(
+            "parts", nargs="+", help="ID, unique prefix, or MPN; append @revision if needed"
+        )
+        if action != "check":
+            op.add_argument("--dry-run", action="store_true")
+            op.add_argument("-m", "--message", help="custom snapshot commit message")
     return cli
+
+
+def part_command(args):
+    root = catalogue.workspace(args.directory, args.workspace)
+    if args.action == "new":
+        return catalogue.new(root, args)
+    if args.action == "search":
+        return catalogue.search(root, " ".join(args.query))
+    if args.action == "compare":
+        return catalogue.compatibility(root, args.requirement, args.candidate)
+    if args.action == "status":
+        return review.status(root)
+    incomplete = {}
+    items = list(catalogue.records(root, incomplete=incomplete))
+    chosen = [catalogue.resolve(items, q) for q in args.parts]
+    results = {}
+    ok = True
+    for record in chosen:
+        try:
+            if args.action == "check":
+                result = review.snapshot(root, record, dry_run=True)
+            else:
+                result = review.submit(
+                    root,
+                    record,
+                    dry_run=args.dry_run,
+                    message=args.message,
+                    share_only=args.action == "share",
+                )
+        except (tools.HardwareError, OSError) as exc:
+            ok = False
+            result = {"error": str(exc)}
+        results[catalogue.label(record)] = result
+    return {"ok": ok, "parts": results, "incomplete": incomplete}
 
 
 def execute(args: argparse.Namespace) -> dict:
     if args.command == "doctor":
         return tools.doctor()
+    if args.command == "part":
+        return part_command(args)
     root = board.repository(args.directory)
     if args.command == "check":
         return checks.check(root)
     if args.command == "library":
         if args.action == "status":
             return library.status(root)
-        return library.sync(root, dry_run=args.dry_run)
+        options = {"workspace": args.workspace, "dry_run": args.dry_run}
+        if args.action == "sync":
+            return library.sync(root, **options)
+        if args.action == "update":
+            return library.update(root, args.tag, **options)
+        return library.edit(root, args.parts, remove=args.action == "remove", **options)
     if args.action == "status":
         return board.status(root)
     return board.initialize(root, args.design_id, args.name, args.designer, dry_run=args.dry_run)
@@ -58,7 +153,7 @@ def display(values: dict, indent: str = "") -> None:
     for key, value in values.items():
         label = f"{indent}{key.replace('_', ' ')}:"
         if isinstance(value, dict):
-            print(label)
+            print(label if value else f"{label} none")
             display(value, indent + "  ")
         elif isinstance(value, list):
             print(label, ", ".join(value) or "none")
@@ -70,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         result = execute(args)
-    except (tools.HardwareError, OSError) as exc:
+    except (tools.HardwareError, OSError, ValueError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}))
         else:
