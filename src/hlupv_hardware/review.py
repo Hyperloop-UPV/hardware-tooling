@@ -1,0 +1,234 @@
+"""Isolate a single component from a mixed, possibly unfinished authoring tree."""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import sexpdata
+
+from . import catalogue
+from .passives import Passive
+from .tools import HardwareError, git, run
+
+REPOSITORY = "Hyperloop-UPV/ecad-library"
+# Independently reviewed verifier. Never import code from a working tree or a draft.
+VERIFIER = "debc22a2d10f8c9a405ae4e9ea37cc3a48283526"
+
+
+def blob(root, commit, path):
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise HardwareError(f"Expected a full Git commit: {commit}")
+    try:
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "cat-file", "blob", f"{commit}:{path.as_posix()}"],
+            cwd=root,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        raise HardwareError(
+            f"Cannot read {path} at {commit} in {root}. Fetch the corresponding branch."
+        ) from exc
+
+
+def verifier(root, code, *args):
+    """Run the same pinned validator as ECAD CI, including its own schema."""
+    with TemporaryDirectory() as temp:
+        folder = Path(temp)
+        for path in ("tools/library.py", "tools/approval.py", "schemas/part.schema.json"):
+            target = folder / path
+            target.parent.mkdir(exist_ok=True)
+            target.write_bytes(blob(root, VERIFIER, Path(path)))
+        (folder / "tools/__init__.py").touch()
+        return run(
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0,sys.argv[1]); from pathlib import Path\n" + code,
+            temp,
+            *args,
+            cwd=folder,
+            timeout=300,
+        )
+
+
+def validate(root, candidate):
+    verifier(
+        root,
+        "from tools.library import collect_library\ncollect_library(Path(sys.argv[2]))",
+        str(candidate),
+    )
+
+
+def branch(record):
+    return f"part/{record['part_id']}-r{record['revision']}"
+
+
+def status(root):
+    baseline = set(
+        git(root, "ls-tree", "-r", "--name-only", "refs/heads/main", "--", "parts").splitlines()
+    )
+    snapshots = dict(
+        line.split()
+        for line in git(
+            root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/part/"
+        ).splitlines()
+    )
+    drafts = {}
+    incomplete = {}
+    for record in catalogue.records(root, incomplete=incomplete):
+        paths = catalogue.paths(record["part_id"], record["revision"], record["footprint"])
+        if paths[0].as_posix() in baseline:
+            continue
+        head = branch(record)
+        missing = [str(p) for p in paths if not catalogue.safe_path(root, p).is_file()]
+        drafts[catalogue.label(record)] = {
+            "description": record.get("description"),
+            "snapshot": snapshots.get(head),
+            "missing": missing,
+        }
+    return {"workspace": str(root), "drafts": drafts, "incomplete": incomplete}
+
+
+def assets(root, record):
+    result = {}
+    paths = catalogue.paths(record["part_id"], record["revision"], record["footprint"])
+    for path in paths:
+        src = catalogue.safe_path(root, path)
+        if not src.is_file():
+            raise HardwareError(f"Finish {src} before creating a snapshot.")
+        result[path] = src.read_bytes().replace(b"\r\n", b"\n")
+    spec = Passive.from_record(record)
+    if spec:
+        try:
+            library = sexpdata.loads(result[paths[1]].decode("utf-8-sig"))
+            item = next(x for x in library if isinstance(x, list) and str(x[0]) == "symbol")
+            values = [
+                x[2]
+                for x in item
+                if isinstance(x, list) and str(x[0]) == "property" and x[1] == "Value"
+            ]
+        except Exception as exc:
+            raise HardwareError("Invalid passive symbol.") from exc
+        if values != [spec.label]:
+            raise HardwareError("Symbol Value must match the passive specification.")
+    return result
+
+
+def snapshot(root: Path, record, *, dry_run=False, message=None):
+    """Build from main + selected files; never use the author's index, HEAD or other drafts."""
+    files = assets(root, record)
+    ref = "refs/heads/" + branch(record)
+    base = git(root, "rev-parse", "--verify", "refs/heads/main")
+    if (
+        git(root, "branch", "-r", "--list", "origin/main")
+        and git(root, "rev-parse", "refs/remotes/origin/main") != base
+    ):
+        raise HardwareError(
+            "Local main differs from origin/main. Reconcile the authoring baseline first."
+        )
+    previous = git(root, "for-each-ref", "--format=%(objectname)", ref)
+    if previous:
+        if f"branch {ref}" in git(root, "worktree", "list", "--porcelain").splitlines():
+            raise HardwareError(f"{ref} is checked out. Switch away before snapshotting.")
+        # A correction can select a different land pattern. Check the previous
+        # branch against its own record, so the former footprint can be dropped.
+        record_path = next(iter(files))
+        old = catalogue.read_record(blob(root, previous, record_path), record_path)
+        allowed = catalogue.paths(old["part_id"], old["revision"], old["footprint"])
+        changed = git(
+            root, "diff", "--name-only", "--no-renames", f"{base}...{previous}"
+        ).splitlines()
+        if set(changed) - {p.as_posix() for p in allowed}:
+            raise HardwareError(f"{ref} has unrelated changes. Inspect the part branch.")
+    with TemporaryDirectory() as temp:
+        # Windows TEMP can use an 8.3 alias. Resolve the parent once so safe_path
+        # still rejects links inside the worktree without rejecting the root.
+        candidate = Path(temp).resolve() / "candidate"
+        git(root, "worktree", "add", "--detach", str(candidate), base, timeout=120)
+        try:
+            for path, data in files.items():
+                dst = catalogue.safe_path(candidate, path)
+                if dst.exists():
+                    if (
+                        path.parent != catalogue.FOOTPRINTS
+                        or dst.read_bytes().replace(b"\r\n", b"\n") != data
+                    ):
+                        raise HardwareError(
+                            f"{path} already exists on main. Use a new revision or filename."
+                        )
+                    continue
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(data)
+            validate(root, candidate)
+            if dry_run:
+                return {"branch": branch(record), "action": "validated; no snapshot written"}
+            git(candidate, "add", "--", *(path.as_posix() for path in files))
+            tree = git(candidate, "write-tree")
+            parents = ["-p", previous or base]
+            if previous:
+                if git(root, "rev-parse", previous + "^{tree}") == tree:
+                    return {"branch": branch(record), "commit": previous}
+                if git(root, "merge-base", previous, base) != base:
+                    parents += ["-p", base]
+            commit = git(
+                root,
+                "commit-tree",
+                tree,
+                *parents,
+                "-m",
+                message or f"Prepare {catalogue.label(record)} for independent review",
+            )
+            git(root, "update-ref", ref, commit, previous or "0" * 40)
+            return {"branch": branch(record), "commit": commit}
+        finally:
+            git(root, "worktree", "remove", "--force", str(candidate))
+
+
+def submit(root, record, *, dry_run=False, message=None, share_only=False):
+    """No force pushes. Updating the same branch updates its existing pull request."""
+    url = git(root, "remote", "get-url", "--push", "--all", "origin")
+    if url.removesuffix(".git") not in (
+        f"https://github.com/{REPOSITORY}",
+        f"git@github.com:{REPOSITORY}",
+    ):
+        raise HardwareError(f"Expected the canonical {REPOSITORY} push remote.")
+    if not share_only and not dry_run:
+        run("gh", "auth", "status", "--hostname", "github.com", cwd=root)
+    item = snapshot(root, record, dry_run=dry_run, message=message)
+    head = item["branch"]
+    if dry_run:
+        return {**item, "would_push": head, "would_request_review": not share_only}
+    git(root, "push", "origin", f"{item['commit']}:refs/heads/{head}", timeout=120)
+    if share_only:
+        return {**item, "action": "pushed"}
+    args = ["--repo", REPOSITORY, "--head", head, "--base", "main"]
+    try:
+        prs = json.loads(
+            run("gh", "pr", "list", *args, "--state", "open", "--json", "url", cwd=root)
+        )
+        if prs:
+            return {**item, "pr": prs[0]["url"]}
+        body = (
+            f"Part: {catalogue.label(record)}\n\n{record['description']}\n\n"
+            f"Footprint: {record['footprint']}\n\n"
+            f"{record.get('datasheet') or record.get('purchase_spec')}\n\n"
+            "Check the electrical pinout, land pattern, purchasing choices and provenance."
+        )
+        url = run(
+            "gh",
+            "pr",
+            "create",
+            *args,
+            "--title",
+            f"Add {catalogue.label(record)}",
+            "--body",
+            body,
+            cwd=root,
+        )
+        return {**item, "pr": url}
+    except (HardwareError, ValueError) as exc:
+        raise HardwareError(f"Pushed {head}; PR request failed. Retry submit. {exc}") from exc
