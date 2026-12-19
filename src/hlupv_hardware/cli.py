@@ -6,7 +6,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from . import board, catalogue, checks, kicad_assets, library, review, tools
+from . import board, catalogue, checks, kicad_assets, library, review, tools, workspaces
 
 
 def parser() -> argparse.ArgumentParser:
@@ -20,9 +20,12 @@ def parser() -> argparse.ArgumentParser:
         help="run in this checkout (default: current directory)",
     )
     cli.add_argument("--json", action="store_true", help="print machine-readable results")
-    cli.add_argument("--workspace", type=Path, help="authoring clone (default: HW_ECAD_LIBRARY)")
+    cli.add_argument("--workspace", type=Path, help="override HW_ECAD_LIBRARY or the saved clone")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("doctor", help="check installed tools without network access")
+    setup = commands.add_parser("setup", help="clone or reuse ecad-library for component authoring")
+    setup.add_argument("path", nargs="?", type=Path, help="new directory or full clone to remember")
+    setup.add_argument("--dry-run", action="store_true", help="preview without cloning or saving")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
     for kind in ("symbol", "footprint"):
         assets = commands.add_parser(kind, help=f"find installed KiCad {kind}s")
@@ -104,7 +107,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def part_command(args):
-    root = catalogue.workspace(args.directory, args.workspace)
+    root = workspaces.select(args.directory, args.workspace)
     if args.action == "new":
         return catalogue.new(root, args)
     if args.action == "search":
@@ -139,7 +142,16 @@ def part_command(args):
 
 def execute(args: argparse.Namespace) -> dict:
     if args.command == "doctor":
-        return tools.doctor()
+        result = {"hw": version("hlupv-hardware"), **tools.doctor()}
+        try:
+            result["workspace"] = str(workspaces.select(args.directory, args.workspace))
+        except (tools.HardwareError, OSError) as exc:
+            result["workspace"] = f"optional: {exc}"
+        return result
+    if args.command == "setup":
+        if args.workspace and args.path:
+            raise tools.HardwareError("Use either `hw setup PATH` or `hw --workspace PATH setup`.")
+        return workspaces.setup(args.directory, args.path or args.workspace, dry_run=args.dry_run)
     if args.command in ("symbol", "footprint"):
         return kicad_assets.search(args.command + "s", " ".join(args.query))
     if args.command == "part":

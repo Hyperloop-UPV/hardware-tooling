@@ -1,29 +1,18 @@
 """One authoring checkout; one stable ID per component."""
 
 import json
-import os
 import re
 import secrets
 from pathlib import Path
 
 from . import kicad_assets
 from .passives import Passive, compare, quantity
-from .tools import HardwareError, git
+from .tools import HardwareError
 
 SYMBOLS = Path("symbols/HLUPV_Parts.kicad_symdir")
 FOOTPRINTS = Path("footprints/HLUPV_Footprints.pretty")
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 PART = re.compile(r"HLUPV-[A-Z0-9]+(?:-[A-Z0-9]+)*")
-
-
-def workspace(directory: Path, explicit=None) -> Path:
-    selected = explicit or os.environ.get("HW_ECAD_LIBRARY") or directory
-    root = Path(git(Path(selected).expanduser(), "rev-parse", "--show-toplevel")).resolve()
-    if not (root / "schemas/part.schema.json").is_file() or git(
-        root, "rev-parse", "--show-superproject-working-tree"
-    ):
-        raise HardwareError("Set HW_ECAD_LIBRARY to a separate ecad-library authoring clone.")
-    return root
 
 
 def paths(part_id, revision, footprint):

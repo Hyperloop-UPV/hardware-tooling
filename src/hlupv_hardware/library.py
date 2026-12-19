@@ -5,11 +5,11 @@ import json
 import re
 from pathlib import Path
 
-from . import catalogue, drafts, review
+from . import catalogue, drafts, review, workspaces
 from .tools import HardwareError, git
 
 LIBRARY = "design/ecad-library"
-REMOTE = "https://github.com/Hyperloop-UPV/ecad-library.git"
+REMOTE = workspaces.REMOTE
 
 
 def pin(root: Path) -> str:

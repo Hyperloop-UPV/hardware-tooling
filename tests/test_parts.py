@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from test_core import new_repo
 
-from hlupv_hardware import catalogue, cli, drafts, library, passives, review, tools
+from hlupv_hardware import catalogue, cli, drafts, library, passives, review, tools, workspaces
 from hlupv_hardware.tools import HardwareError, git, run
 
 
@@ -136,6 +136,21 @@ class DraftWorkflow(unittest.TestCase):
 
     def hw(self, *args):
         return cli.execute(cli.parser().parse_args(["-C", str(self.board), *args]))
+
+    def test_saved_authoring_clone_drives_preview_and_sync(self):
+        git(self.author, "remote", "add", "origin", library.REMOTE)
+        file = self.author.parent / "config/workspace"
+        with (
+            patch.dict(os.environ, {"HW_ECAD_LIBRARY": ""}),
+            patch.object(workspaces, "settings_path", return_value=file),
+            patch.object(review, "VERIFIER", self.pin),
+        ):
+            self.hw("setup", str(self.author))
+            self.hw("library", "add", self.a)
+            self.assertEqual(self.hw("library", "sync")["files"], 3)
+            with self.assertRaisesRegex(HardwareError, "separate"):
+                self.hw("setup", str(self.sub))
+            self.assertEqual(workspaces.saved(), self.author)
 
     def resistor(self, tolerance):
         return self.hw(

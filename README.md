@@ -6,17 +6,93 @@ The engineering operations in `src/hlupv_hardware/` can also be called directly.
 
 ## Get started
 
-Install [uv](https://docs.astral.sh/uv/), Git and KiCad 10. Run these commands
-from the `hardware-tooling` checkout on Windows or Linux:
+### 1. Install the tools
+
+Install [KiCad 10](https://www.kicad.org/download/). Keep the official symbol
+and footprint libraries selected if you plan to create components. Install
+[Git](https://git-scm.com/downloads) and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+`uv` manages Python for you.
+
+**Windows PowerShell** with WinGet:
+
+```powershell
+winget install --exact --id Git.Git
+winget install --exact --id astral-sh.uv
+```
+
+**Linux**: install Git with your distribution's package manager. If `uv` is
+unavailable there, the [official installer](https://docs.astral.sh/uv/getting-started/installation/)
+works without administrator access:
 
 ```sh
-uv tool install .
+curl -LsSf https://astral.sh/uv/0.13.15/install.sh | sh
+```
+
+Open a new terminal. Go to the [successful main builds](https://github.com/Hyperloop-UPV/hardware-tooling/actions/workflows/test.yml?query=branch%3Amain+event%3Apush+is%3Asuccess)
+and open the run recommended by your team, or the latest one. Copy the
+**Install or update hw** command from its summary and run it in PowerShell
+or Bash. It installs the tested commit and its pinned runtime dependencies
+for your user. You can use the same command to update or return to an earlier
+tested build. Keep the command with your release notes.
+
+### 2. Check your installation
+
+```sh
+hw --version
 hw doctor
 ```
 
 If `hw` is outside your shell's search path, run `uv tool update-shell` and
-open a new terminal. To work directly from source without installing a command
-globally, use `uv run --locked hw -C /path/to/board board status`.
+open a new terminal. If the version looks wrong, compare `uv tool list` with
+`Get-Command hw -All` (PowerShell) or `type -a hw` (Bash). A different `hw`
+on your PATH can take priority. `uv tool uninstall hlupv-hardware` removes
+the tool and preserves your board files, authoring clone and saved path.
+
+**`ok: True` means Git and KiCad 10 are available.** Optional tools and
+the authoring workspace can be missing. Pick your next step:
+
+| I need to… | Next step |
+|---|---|
+| Inspect an existing design | [Open a board](#open-a-board) |
+| Start a board from the team template | [Initialize a new design](#initialize-a-new-design) |
+| Create components or use shared drafts | [Set up component authoring](#work-on-components) |
+
+### Open a board
+
+Clone the board using your normal Git client. In the board folder, switch
+to the branch you need. A board with a released library needs no authoring
+clone. For a branch with `design/drafts.json`, [set up the authoring clone](#work-on-components)
+and make sure the designer has shared those draft commits. Close KiCad and run:
+
+```sh
+hw library sync
+hw board status
+```
+
+Look for `state: matched` and open the `.kicad_pro` path printed under
+`project` in KiCad. The project already maps the shared libraries. Repeat
+`hw library sync` after pulling or switching branches.
+
+### Git identity and GitHub access
+
+Before your first commit or draft snapshot, set your Git name and email if
+needed. These examples apply to all your repositories. Replace both values,
+using your [GitHub no-reply address](https://github.com/settings/emails) if
+you want to keep your personal address private.
+
+```sh
+git config --global user.name "Your Name"
+git config --global user.email "your-address@example.invalid"
+```
+
+Public clones and local checks work without GitHub sign-in. Private boards
+and pushes need Git access. To submit component PRs or verify a release,
+install [GitHub CLI](https://cli.github.com/) and run `gh auth login --web`,
+then `gh auth status`. For HTTPS pushes, `gh auth setup-git` lets Git use
+that account. Keep existing SSH setups if preferred. Repository permissions
+are managed separately by the team.
+
+### Installation diagnostics
 
 `doctor` looks for Git and runs `kicad-cli version`. On Windows it also checks
 the default KiCad 10 installation under Program Files. Set `HW_KICAD_CLI` to
@@ -88,22 +164,32 @@ or an operation that could not complete. Warnings alone return `0`.
 
 ## Work on components
 
-Use one **separate, full clone** of `Hyperloop-UPV/ecad-library` to author
-all drafts. Keep local `main` aligned with `origin/main`. Work on a private
-authoring branch if you want to commit work in progress. Never push a mixed
-authoring branch for component review. Use `--workspace PATH` before the
-command, or set `HW_ECAD_LIBRARY` once:
+Run this once to prepare the separate, full clone of
+`Hyperloop-UPV/ecad-library` used for all drafts. If you already have one,
+use `hw setup "path/to/ecad-library"` instead, or run the commands inside
+that clone. Never use a board's `design/ecad-library` for authoring.
 
 ```sh
-export HW_ECAD_LIBRARY="$HOME/Projects/ecad-library"  # Bash
+hw setup --dry-run
+hw setup
+hw part status
 ```
 
-```powershell
-$env:HW_ECAD_LIBRARY = "$HOME\Projects\ecad-library"
-```
+On a fresh machine `setup` clones into `Hyperloop-UPV/ecad-library` under
+your home directory. To choose another location, give `hw setup PATH` a
+new directory outside any repository. Existing clones are checked offline;
+setup leaves their branches, index and drafts alone. Keep local `main`
+aligned with `origin/main`. Avoid pushing mixed work in progress for review.
 
-With neither set, `hw part` uses the current library clone. The board
-submodule is for consumption only. The CLI loads the validator and schema
+`setup` prints the location of a per-user file containing only the absolute
+clone path (`%APPDATA%\hlupv-hardware\workspace` or
+`$XDG_CONFIG_HOME/hlupv-hardware/workspace`, normally under `~/.config`).
+Run `hw setup PATH` again if the clone moves. Delete the settings file to
+forget it. From highest to lowest priority, the CLI uses `--workspace PATH`
+before the command, `HW_ECAD_LIBRARY`, a library clone you're working inside,
+then the saved path. Unset the variable before changing the default.
+
+The board submodule is for consumption only. The CLI loads the validator and schema
 from the pinned `v0.1.0` commit in the clone, ignoring edits to library tools.
 
 ### Create and inspect
@@ -242,7 +328,22 @@ the tracked draft list. Review and commit these together. The board's
 
 ## Development
 
+From a tooling checkout, `uv run --locked hw ...` runs that source directly.
+To test the installer locally before publication:
+
 ```sh
+uv tool install --python 3.12 -c constraints.txt .
+hw --version
+```
+
+This replaces a previous `uv` install for the same package. To isolate a
+trial, choose temporary `UV_TOOL_DIR` and `UV_TOOL_BIN_DIR` paths and run
+the executable in that bin directory. The constraints are generated from
+`uv.lock` because `uv tool install` resolves dependencies independently.
+After a lockfile change, regenerate them and check the package:
+
+```sh
+uv export --locked --no-dev --no-emit-project --no-hashes --no-annotate --no-header -o constraints.txt
 uv sync --locked
 uv run --locked python -m unittest discover -s tests -v
 uv build

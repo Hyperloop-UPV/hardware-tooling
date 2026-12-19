@@ -2,12 +2,11 @@
 
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalogue, review
+from . import catalogue, review, workspaces
 from .tools import HardwareError, git
 
 LOCK = Path("design/drafts.json")
@@ -176,8 +175,8 @@ def apply(root, folder, files, rows, *, dry_run=False, change_lock=False):
 
 
 def source(root, folder, rows, workspace):
-    if rows and (workspace or os.environ.get("HW_ECAD_LIBRARY")):
-        return catalogue.workspace(root, workspace)
+    if rows:
+        return workspaces.select(root, workspace, fallback=folder)
     return folder
 
 
@@ -196,7 +195,7 @@ def edit(root, folder, queries, workspace=None, *, remove=False, dry_run=False):
             record = catalogue.resolve(before, query)
             selected.pop(catalogue.label(record), None)
     else:
-        workspace = catalogue.workspace(root, workspace)
+        workspace = workspaces.select(root, workspace)
         items = list(catalogue.records(workspace, incomplete={}))
         pending = {}
         for query in queries:
