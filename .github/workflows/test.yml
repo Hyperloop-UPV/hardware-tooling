@@ -25,6 +25,16 @@ jobs:
           python-version: "3.12"
       - run: uv sync --locked
       - run: uv run --locked hw --version
+      - name: Check installer pins and exercise the installed command
+        shell: bash
+        run: |
+          git ls-files --error-unmatch constraints.txt
+          uv export --locked --no-dev --no-emit-project --no-hashes --no-annotate --no-header -o constraints.txt
+          git diff --exit-code -- constraints.txt
+          export UV_TOOL_DIR="$PWD/build/tools" UV_TOOL_BIN_DIR="$PWD/build/bin"
+          uv tool install --python 3.12 -c constraints.txt .
+          test "$(./build/bin/hw --version)" = "$(uv run --locked hw --version)"
+          ./build/bin/hw setup --dry-run
       - name: Provide the pinned catalogue validator for integration tests
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -36,3 +46,20 @@ jobs:
       - run: uv run --locked python -m unittest discover -s tests -v
         env:
           HW_TEST_ECAD: .test-library
+
+  install:
+    name: Designer install command
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Pin the tool and dependencies to the tested commit
+        run: |
+          {
+            echo '### Install or update hw (PowerShell or Bash)'
+            echo '```'
+            echo "uv tool install --python 3.12 -c https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/constraints.txt git+https://github.com/$GITHUB_REPOSITORY.git@$GITHUB_SHA"
+            echo '```'
+            echo 'Open a new terminal if needed, then run `hw doctor`.'
+          } >> "$GITHUB_STEP_SUMMARY"
