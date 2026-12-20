@@ -169,7 +169,8 @@ select another checkout. The library submodule is a separate repository.
 | `hw library sync` | Restore `design/ecad-library` to the commit in `HEAD` and rebuild any listed drafts from available Git objects. |
 | `hw profile check` | Verify saved manufacturing inputs and managed KiCad settings offline. |
 | `hw check` | Run local ERC, DRC and schematic–PCB parity, plus profile verification when configured. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
-| `hw export` | Generate `build/schematic.pdf` and `build/pcb.pdf` from the saved default variant using the project's print theme. |
+| `hw export` | Export the base design to `build/`: `schematic.pdf`, `pcb.pdf`, `bom.csv` and `positions.csv`. |
+| `hw export --variant Lab` | Export the same files for a named KiCad variant to `build/variants/Lab/`. |
 
 Sync never upgrades the pin. It refuses to overwrite local library edits,
 pending dependency changes, a different working branch or a detached commit
@@ -203,9 +204,11 @@ board repository. The workflow uses GitHub.com's
 to check out its own tools at that same commit. This does not restrict local
 CLI installations. The `job.workflow_*` fields require GitHub.com.
 
-The review artifact contains the raw ERC and DRC JSON reports, both PDFs
-and `review.json` with the evaluated commits, tool version, check results
-and PCB page order. PRs check GitHub's proposed merge commit. Review
+The review artifact contains the raw ERC and DRC JSON reports and
+`review.json` with the evaluated commits, tool version, check results
+and PCB page order. CI exports PDFs and CSVs for the base design and every
+named KiCad variant. Keep variant names unique across Windows and Linux.
+PRs check GitHub's proposed merge commit. Review
 warnings, exclusions and ignored checks even when the job passes. Design
 errors still produce drawings when KiCad can read the files. A process
 failure or incomplete export fails the job. Only the original unassigned
@@ -215,8 +218,15 @@ The PCB PDF shows each copper layer in order, followed by front and back
 silkscreen and fabrication layers. Each page includes `Edge.Cuts`. The
 print theme is loaded in a temporary configuration directory. Exporting
 leaves the designer's KiCad preferences and board files alone. These
-drawings cover the default variant and are for review only. Fabrication
-packages and variant-specific assembly outputs require separate checks.
+drawings and CSVs are for review only.
+
+KiCad generates `bom.csv` with the template's **HLUPV Assembly** preset.
+It groups fitted parts by Part ID, Part Revision, Manufacturer and MPN.
+`positions.csv` uses native KiCad coordinates in mm, both sides and the
+default origin. Both exports omit DNP parts. The schematic controls BOM
+inclusion; the PCB controls placement inclusion. A schematic-only item can
+appear in the BOM without a placement. Confirm supplier conventions before
+using any position file for assembly.
 
 ## Work on components
 

@@ -48,13 +48,13 @@ jobs:
           ref: ${{ steps.dependency.outputs.pin }}
           path: board/design/ecad-library
           persist-credentials: false
-      - name: Run ERC, DRC, parity and review exports
+      - name: Run ERC, DRC, parity and native PDF, BOM and placement exports
         id: drawings
         working-directory: tooling
         env:
           TOOLING_SHA: ${{ job.workflow_sha }}
         run: uv run --locked python -m ci.board_review run
-      - name: Keep reports and drawings for review even on design errors
+      - name: Keep reports and exports for review even on design errors
         if: ${{ !cancelled() && steps.drawings.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
