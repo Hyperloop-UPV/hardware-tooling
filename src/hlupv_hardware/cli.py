@@ -27,6 +27,30 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("path", nargs="?", type=Path, help="new directory or full clone to remember")
     setup.add_argument("--dry-run", action="store_true", help="preview without cloning or saving")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
+    commands.add_parser("export", help="generate schematic and PCB review PDFs in build/")
+    profiles = commands.add_parser("profile", help="manage PCB manufacturing settings")
+    actions = profiles.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="show bundled manufacturer IDs")
+    actions.add_parser("template", help="write a synthetic manufacturer example").add_argument(
+        "file", type=Path
+    )
+    actions.add_parser("validate", help="validate a board or supplier input").add_argument(
+        "file", type=Path
+    )
+    init = actions.add_parser("init", help="save board defaults for the current layer count")
+    init.add_argument("--from", type=Path, dest="overrides", help="partial board JSON overrides")
+    init.add_argument("--dry-run", action="store_true")
+    compare = actions.add_parser("compare", help="compare proposed profiles to the saved design")
+    compare.add_argument("files", nargs="+", type=Path, help="bundled IDs or JSON files")
+    compare.add_argument("--drc", action="store_true", help="run KiCad on disposable copies")
+    apply = actions.add_parser("apply", help="preview with KiCad and adopt a profile")
+    apply.add_argument("file", type=Path, nargs="?", help="ID or JSON file; omit for saved profile")
+    apply.add_argument("--dry-run", action="store_true")
+    apply.add_argument(
+        "--replace-settings", action="store_true", help="replace reviewed local edits"
+    )
+    apply.add_argument("--allow-drc-errors", action="store_true", help="allow unfinished layout")
+    actions.add_parser("check", help="verify saved profile inputs and managed KiCad settings")
     for kind in ("symbol", "footprint"):
         assets = commands.add_parser(kind, help=f"find installed KiCad {kind}s")
         find = assets.add_subparsers(dest="action", required=True).add_parser("search")
@@ -140,7 +164,62 @@ def part_command(args):
     return {"ok": ok, "parts": results, "incomplete": incomplete}
 
 
+def profile_command(args):
+    from . import manufacturing, profile_ops
+
+    def path(name):
+        return args.directory / name if name else None
+
+    def candidate(name):
+        if name is None or name.suffix == ".json" or name.parent != Path("."):
+            return path(name)
+        if str(name) not in manufacturing.catalogue():
+            raise tools.HardwareError(
+                f"Unknown profile {name}. Use `hw profile list` or a .json file."
+            )
+        return manufacturing.PROFILES / "manufacturers" / f"{name}.json"
+
+    if args.action == "list":
+        return {
+            "profiles": {
+                key: f"{p['manufacturer']} / {p['service']} ({p['construction']['layers']} layers)"
+                for key, p in manufacturing.catalogue().items()
+            }
+        }
+    if args.action == "template":
+        with path(args.file).open("xb") as file:
+            file.write((manufacturing.PROFILES / "example.json").read_bytes())
+        return {"example": str(path(args.file)), "warning": "Synthetic values: never order."}
+    if args.action == "validate":
+        return profile_ops.validate(path(args.file))
+    root = board.repository(args.directory)
+    if args.action == "init":
+        return profile_ops.init(root, path(args.overrides), dry_run=args.dry_run)
+    if args.action == "compare":
+        results = {}
+        for file in args.files:
+            try:
+                results[str(file)] = profile_ops.evaluate(
+                    root, candidate(file), action="compare", drc=args.drc
+                )
+            except (tools.HardwareError, OSError, ValueError) as exc:
+                results[str(file)] = {"ok": False, "error": str(exc)}
+        return {"ok": all(r["ok"] for r in results.values()), "candidates": results}
+    if args.action == "apply":
+        return profile_ops.evaluate(
+            root,
+            candidate(args.file),
+            action="apply",
+            dry_run=args.dry_run,
+            replace_settings=args.replace_settings,
+            allow_drc_errors=args.allow_drc_errors,
+        )
+    return profile_ops.evaluate(root)
+
+
 def execute(args: argparse.Namespace) -> dict:
+    if args.command == "profile":
+        return profile_command(args)
     if args.command == "doctor":
         result = {"hw": version("hlupv-hardware"), **tools.doctor()}
         try:
@@ -159,6 +238,10 @@ def execute(args: argparse.Namespace) -> dict:
     root = board.repository(args.directory)
     if args.command == "check":
         return checks.check(root)
+    if args.command == "export":
+        from . import exports
+
+        return exports.review_pdfs(root)
     if args.command == "library":
         if args.action == "status":
             return library.status(root)
@@ -180,7 +263,12 @@ def display(values: dict, indent: str = "") -> None:
             print(label if value else f"{label} none")
             display(value, indent + "  ")
         elif isinstance(value, list):
-            print(label, ", ".join(value) or "none")
+            if len(value) > 1 and sum(map(len, value)) > 80:
+                print(label)
+                for line in value:
+                    print(f"{indent}  - {line}")
+            else:
+                print(label, ", ".join(value) or "none")
         else:
             print(label, value if value is not None else "—")
 

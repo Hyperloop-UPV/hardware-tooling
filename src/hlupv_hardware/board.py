@@ -16,6 +16,14 @@ def repository(directory: Path) -> Path:
     return root
 
 
+def output_directory(root: Path, output: Path | None = None) -> Path:
+    directory = output or root / "build"
+    if directory.is_symlink() or directory.is_junction():
+        raise HardwareError(f"Expected a local output directory: {directory}")
+    directory.mkdir(exist_ok=True)
+    return directory
+
+
 def project(root: Path) -> tuple[Path, dict]:
     files = list((root / "design").glob("*.kicad_pro"))
     if len(files) != 1:

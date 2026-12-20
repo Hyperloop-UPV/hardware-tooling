@@ -1,0 +1,64 @@
+name: KiCad board review
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: KiCad checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      # Official KiCad 10.0.9 amd64 image, including symbols, footprints and Git.
+      image: kicad/kicad@sha256:95b9db852c7025111dcbe2cd774e2a102522fad71d74c0257807368513180793
+      options: --user 0:0
+    steps:
+      - name: Check out the tools at this reusable workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - name: Check out the proposed board without its dependencies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: board
+          persist-credentials: false
+          submodules: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
+          working-directory: tooling
+          enable-cache: false
+      - name: Read the board's committed library pin
+        id: dependency
+        working-directory: tooling
+        run: |
+          uv sync --locked
+          uv run --locked python -m ci.board_review pin
+      - name: Fetch only the shared library from its trusted repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Hyperloop-UPV/ecad-library
+          ref: ${{ steps.dependency.outputs.pin }}
+          path: board/design/ecad-library
+          persist-credentials: false
+      - name: Run ERC, DRC, parity and review exports
+        id: drawings
+        working-directory: tooling
+        env:
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: uv run --locked python -m ci.board_review run
+      - name: Keep reports and drawings for review even on design errors
+        if: ${{ !cancelled() && steps.drawings.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: board-review-${{ github.sha }}-${{ github.run_attempt }}
+          path: review/
+          retention-days: 14
+          if-no-files-found: error

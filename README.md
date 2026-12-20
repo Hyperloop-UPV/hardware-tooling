@@ -129,9 +129,32 @@ usual Git client. Board initialization never commits or pushes.
 If staging fails, the original project files are restored; a newly created
 branch and fetched library may remain.
 
-Open the renamed `.kicad_pro`. Choose the fabrication process and stackup
-before routing. The blank template starts with two layers, `DRAFT` and no
-board outline.
+Open the renamed `.kicad_pro`. The blank template starts with two layers,
+`DRAFT` and no board outline. Set the copper layer count in KiCad before
+layout. Save and close KiCad before applying manufacturing settings.
+
+## Configure manufacturing
+
+```sh
+hw profile init
+hw profile list
+hw profile validate supplier.json
+hw profile compare supplier.json --drc
+hw profile apply supplier.json --dry-run
+hw profile apply supplier.json
+hw check
+```
+
+`supplier.json` stands for an independently reviewed service and stackup.
+The initial distribution has **no qualified supplier profiles**. Use
+`hw profile template example.json` to try the workflow on a disposable
+two-layer board. The example is synthetic and unsuitable for ordering.
+
+Review `manufacturing/board.json` after initialization. Applying a profile
+saves `manufacturing/manufacturer.json` and updates native KiCad settings.
+Commit both JSON files and the affected design files together. No profile
+command stages or commits files. See [comparison, adoption and checks](docs/manufacturing-profiles.md)
+and the [profile authoring guide](src/hlupv_hardware/profiles/manufacturers/AUTHORING.md).
 
 ## Work on an existing board
 
@@ -144,7 +167,9 @@ select another checkout. The library submodule is a separate repository.
 | `hw library status` | Compare the library checkout with the board's committed pin, including staged pin changes and library edits. |
 | `hw library sync --dry-run` | Preview an exact restore without fetching. |
 | `hw library sync` | Restore `design/ecad-library` to the commit in `HEAD` and rebuild any listed drafts from available Git objects. |
-| `hw check` | Run local ERC, DRC and schematic–PCB parity. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
+| `hw profile check` | Verify saved manufacturing inputs and managed KiCad settings offline. |
+| `hw check` | Run local ERC, DRC and schematic–PCB parity, plus profile verification when configured. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
+| `hw export` | Generate `build/schematic.pdf` and `build/pcb.pdf` from the saved default variant using the project's print theme. |
 
 Sync never upgrades the pin. It refuses to overwrite local library edits,
 pending dependency changes, a different working branch or a detached commit
@@ -161,6 +186,37 @@ the signed release evidence. A matching local commit or tag cannot prove it.
 Use `hw --json -C PATH board status` for structured output. Exit codes:
 `0` completed, `1` diagnostic failure or KiCad errors, `2` invalid arguments
 or an operation that could not complete. Warnings alone return `0`.
+
+## Board review automation
+
+The [reusable GitHub Actions workflow](.github/workflows/board-review.yml)
+runs the same checks and PDF exports in a pinned KiCad 10.0.9 environment.
+It requires the board's exact library checkout and a resolved draft list.
+The independent **Verified parts** workflow checks publication and approval.
+Boards without a manufacturer run all ordinary checks; once a profile is
+selected, a difference between the saved inputs and native settings fails CI.
+
+The [board template](https://github.com/Hyperloop-UPV/board-template) calls
+the workflow by commit SHA. Review updates to that single reference in the
+board repository. The workflow uses GitHub.com's
+[job context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
+to check out its own tools at that same commit. This does not restrict local
+CLI installations. The `job.workflow_*` fields require GitHub.com.
+
+The review artifact contains the raw ERC and DRC JSON reports, both PDFs
+and `review.json` with the evaluated commits, tool version, check results
+and PCB page order. PRs check GitHub's proposed merge commit. Review
+warnings, exclusions and ignored checks even when the job passes. Design
+errors still produce drawings when KiCad can read the files. A process
+failure or incomplete export fails the job. Only the original unassigned
+`Hyperloop-UPV/board-template` may pass with its missing-outline error.
+
+The PCB PDF shows each copper layer in order, followed by front and back
+silkscreen and fabrication layers. Each page includes `Edge.Cuts`. The
+print theme is loaded in a temporary configuration directory. Exporting
+leaves the designer's KiCad preferences and board files alone. These
+drawings cover the default variant and are for review only. Fabrication
+packages and variant-specific assembly outputs require separate checks.
 
 ## Work on components
 
