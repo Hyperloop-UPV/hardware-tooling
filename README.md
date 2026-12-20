@@ -129,9 +129,32 @@ usual Git client. Board initialization never commits or pushes.
 If staging fails, the original project files are restored; a newly created
 branch and fetched library may remain.
 
-Open the renamed `.kicad_pro`. Choose the fabrication process and stackup
-before routing. The blank template starts with two layers, `DRAFT` and no
-board outline.
+Open the renamed `.kicad_pro`. The blank template starts with two layers,
+`DRAFT` and no board outline. Set the copper layer count in KiCad before
+layout. Save and close KiCad before applying manufacturing settings.
+
+## Configure manufacturing
+
+```sh
+hw profile init
+hw profile list
+hw profile validate supplier.json
+hw profile compare supplier.json --drc
+hw profile apply supplier.json --dry-run
+hw profile apply supplier.json
+hw check
+```
+
+`supplier.json` stands for an independently reviewed service and stackup.
+The initial distribution has **no qualified supplier profiles**. Use
+`hw profile template example.json` to try the workflow on a disposable
+two-layer board. The example is synthetic and unsuitable for ordering.
+
+Review `manufacturing/board.json` after initialization. Applying a profile
+saves `manufacturing/manufacturer.json` and updates native KiCad settings.
+Commit both JSON files and the affected design files together. No profile
+command stages or commits files. See [comparison, adoption and checks](docs/manufacturing-profiles.md)
+and the [profile authoring guide](src/hlupv_hardware/profiles/manufacturers/AUTHORING.md).
 
 ## Work on an existing board
 
@@ -144,7 +167,8 @@ select another checkout. The library submodule is a separate repository.
 | `hw library status` | Compare the library checkout with the board's committed pin, including staged pin changes and library edits. |
 | `hw library sync --dry-run` | Preview an exact restore without fetching. |
 | `hw library sync` | Restore `design/ecad-library` to the commit in `HEAD` and rebuild any listed drafts from available Git objects. |
-| `hw check` | Run local ERC, DRC and schematic–PCB parity. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
+| `hw profile check` | Verify saved manufacturing inputs and managed KiCad settings offline. |
+| `hw check` | Run local ERC, DRC and schematic–PCB parity, plus profile verification when configured. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
 
 Sync never upgrades the pin. It refuses to overwrite local library edits,
 pending dependency changes, a different working branch or a detached commit

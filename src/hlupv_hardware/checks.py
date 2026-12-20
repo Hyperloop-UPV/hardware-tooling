@@ -8,7 +8,7 @@ from . import board, library
 from .tools import HardwareError, kicad, run
 
 
-def summarize(report: Path, kind: str) -> dict:
+def summarize(report: Path, kind: str, *, locations=False) -> dict:
     try:
         data = json.loads(report.read_bytes())
         if kind == "erc":
@@ -21,7 +21,12 @@ def summarize(report: Path, kind: str) -> dict:
             if not finding.get("excluded"):
                 counts[finding["severity"]] += 1
                 if len(descriptions) < 5:
-                    descriptions.append(f"{finding['severity']}: {finding['description']}")
+                    message = f"{finding['severity']}: {finding['description']}"
+                    if locations:
+                        for item in finding.get("items", []):
+                            if pos := item.get("pos"):
+                                message += f" ({pos['x']}, {pos['y']} {data['coordinate_units']})"
+                    descriptions.append(message)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise HardwareError(f"Unexpected KiCad {kind.upper()} report: {exc}") from exc
     return {**counts, "first_findings": descriptions}
@@ -60,8 +65,16 @@ def check(root: Path) -> dict:
             results[kind] = {**summarize(report, kind), "report": f"build/{report.name}"}
         for report in Path(temp).glob("*.json"):
             report.replace(build / report.name)
+    ok = all(r["error"] == 0 for r in results.values())
+    if (root / "manufacturing").exists():
+        from . import profile_ops
+
+        profile = profile_ops.saved_status(root)
+        if profile:
+            results["manufacturing"] = profile
+            ok = ok and profile["ok"]
     return {
-        "ok": all(r["error"] == 0 for r in results.values()),
+        "ok": ok,
         "kicad": version,
         **results,
         "library": dependency,

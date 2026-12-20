@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "id": "example-2l",
+  "manufacturer": "Synthetic example — never order",
+  "service": "Demonstration only",
+  "construction": {
+    "layers": 2,
+    "thickness_mm": 1.6,
+    "tolerance_mm": 0.16,
+    "stackup": {
+      "mask_mm": 0.01,
+      "copper_mm": [0.035, 0.035],
+      "dielectrics": [
+        {"type": "core", "material": "FR4", "thickness_mm": 1.51, "epsilon_r": 4.5, "loss_tangent": 0.02}
+      ]
+    }
+  },
+  "limits": {
+    "min_track_width_mm": 0.15,
+    "min_clearance_mm": 0.15,
+    "min_copper_edge_clearance_mm": 0.4,
+    "min_hole_clearance_mm": 0.25,
+    "min_hole_to_hole_mm": 0.25,
+    "min_drill_mm": 0.25,
+    "min_annular_ring_mm": 0.125,
+    "min_via_diameter_mm": 0.5
+  },
+  "sponsorship": "Example only: check sponsor artwork manually.",
+  "sources": [
+    {"reference": "Synthetic capability table for local testing", "retrieved": "2026-12-20"}
+  ],
+  "unknowns": []
+}

@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Hyperloop UPV rigid PCB manufacturing inputs",
+  "oneOf": [{"$ref": "#/$defs/board"}, {"$ref": "#/$defs/manufacturer"}],
+  "$defs": {
+    "text": {"type": "string", "pattern": "\\S"},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "dimension": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
+    "layers": {"enum": [2, 4, 6]},
+    "limits": {
+      "type": "object",
+      "properties": {
+        "min_track_width_mm": {"$ref": "#/$defs/dimension"},
+        "min_clearance_mm": {"$ref": "#/$defs/dimension"},
+        "min_copper_edge_clearance_mm": {"$ref": "#/$defs/dimension"},
+        "min_hole_clearance_mm": {"$ref": "#/$defs/dimension"},
+        "min_hole_to_hole_mm": {"$ref": "#/$defs/dimension"},
+        "min_drill_mm": {"$ref": "#/$defs/dimension"},
+        "min_annular_ring_mm": {"$ref": "#/$defs/dimension"},
+        "min_via_diameter_mm": {"$ref": "#/$defs/dimension"}
+      },
+      "required": [
+        "min_track_width_mm", "min_clearance_mm", "min_copper_edge_clearance_mm",
+        "min_hole_clearance_mm", "min_hole_to_hole_mm", "min_drill_mm",
+        "min_annular_ring_mm", "min_via_diameter_mm"
+      ]
+    },
+    "board": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "required", "recommended"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "required": {
+          "$ref": "#/$defs/limits",
+          "unevaluatedProperties": false,
+          "required": ["layers"],
+          "properties": {
+            "layers": {"$ref": "#/$defs/layers"},
+            "min_thickness_mm": {"$ref": "#/$defs/dimension"},
+            "max_thickness_mm": {"$ref": "#/$defs/dimension"},
+            "min_outer_copper_mm": {"$ref": "#/$defs/dimension"},
+            "min_inner_copper_mm": {"$ref": "#/$defs/dimension"}
+          }
+        },
+        "recommended": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["track_width_mm", "clearance_mm", "via_drill_mm", "via_diameter_mm"],
+          "properties": {
+            "track_width_mm": {"$ref": "#/$defs/dimension"},
+            "clearance_mm": {"$ref": "#/$defs/dimension"},
+            "via_drill_mm": {"$ref": "#/$defs/dimension"},
+            "via_diameter_mm": {"$ref": "#/$defs/dimension"}
+          }
+        },
+        "applied": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hw_version", "settings_sha256", "inputs_sha256"],
+          "properties": {
+            "hw_version": {"$ref": "#/$defs/text"},
+            "settings_sha256": {"$ref": "#/$defs/sha256"},
+            "inputs_sha256": {"$ref": "#/$defs/sha256"}
+          }
+        }
+      }
+    },
+    "manufacturer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "id", "manufacturer", "service", "construction", "limits", "sources"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+        "manufacturer": {"$ref": "#/$defs/text"},
+        "service": {"$ref": "#/$defs/text"},
+        "sponsorship": {"type": "string"},
+        "notes": {"type": "string"},
+        "unknowns": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "limits": {"$ref": "#/$defs/limits", "unevaluatedProperties": false},
+        "construction": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["layers", "thickness_mm", "tolerance_mm", "stackup"],
+          "properties": {
+            "layers": {"$ref": "#/$defs/layers"},
+            "thickness_mm": {"$ref": "#/$defs/dimension"},
+            "tolerance_mm": {"type": "number", "minimum": 0, "maximum": 100},
+            "stackup": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/stackup"}]}
+          }
+        },
+        "sources": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reference", "retrieved"],
+            "properties": {
+              "reference": {"$ref": "#/$defs/text"},
+              "retrieved": {"type": "string", "format": "date"},
+              "revision": {"$ref": "#/$defs/text"},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        }
+      }
+    },
+    "stackup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mask_mm", "copper_mm", "dielectrics"],
+      "properties": {
+        "mask_mm": {"$ref": "#/$defs/dimension"},
+        "copper_mm": {"type": "array", "items": {"$ref": "#/$defs/dimension"}},
+        "dielectrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["type", "thickness_mm", "material", "epsilon_r", "loss_tangent"],
+            "properties": {
+              "type": {"enum": ["core", "prepreg"]},
+              "thickness_mm": {"$ref": "#/$defs/dimension"},
+              "material": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9 /()._+-]*$"},
+              "epsilon_r": {"type": "number", "minimum": 1, "maximum": 100},
+              "loss_tangent": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+            }
+          }
+        }
+      }
+    }
+  }
+}

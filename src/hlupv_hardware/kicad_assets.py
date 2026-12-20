@@ -17,7 +17,7 @@ SYMBOL = re.compile(r"\(symbol\s+(" + QUOTED + ")")
 FIELD = re.compile(r"\(property\s+(" + QUOTED + r")\s+(" + QUOTED + ")")
 
 
-def _children(text):
+def child_spans(text):
     """Split one S-expression at direct children, ignoring parentheses in strings."""
     depth = 0
     for token in TOKENS.finditer(text):
@@ -28,11 +28,16 @@ def _children(text):
         elif token[0] == ")":
             depth -= 1
             if depth == 1:
-                yield text[start : token.end()]
+                yield start, token.end()
             if depth < 0 or (depth == 0 and text[token.end() :].strip()):
                 raise HardwareError("Expected one native KiCad file.")
     if depth:
         raise HardwareError("Unbalanced KiCad file.")
+
+
+def _children(text):
+    for start, end in child_spans(text):
+        yield text[start:end]
 
 
 def _symbols(text):
