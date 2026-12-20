@@ -11,7 +11,9 @@ class HardwareError(Exception):
     """An actionable failure that can be presented directly to the user."""
 
 
-def run(*args: str, cwd: Path | None = None, timeout: int = 30) -> str:
+def run(
+    *args: str, cwd: Path | None = None, timeout: int = 30, env: dict[str, str] | None = None
+) -> str:
     try:
         completed = subprocess.run(
             args,
@@ -22,7 +24,7 @@ def run(*args: str, cwd: Path | None = None, timeout: int = 30) -> str:
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env={**os.environ, **(env or {}), "GIT_TERMINAL_PROMPT": "0"},
         )
     except subprocess.TimeoutExpired as exc:
         raise HardwareError(f"{args[0]} timed out after {timeout}s") from exc

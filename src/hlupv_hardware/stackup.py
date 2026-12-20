@@ -25,7 +25,7 @@ def _patch(text, edits):
     return text
 
 
-def _copper_names(count):
+def copper_names(count):
     if count not in (2, 4, 6):
         raise HardwareError("Select 2, 4 or 6 copper layers in KiCad first.")
     return ["F.Cu", *(f"In{i}.Cu" for i in range(1, count - 1)), "B.Cu"]
@@ -36,7 +36,7 @@ def _physical_layers(stackup):
     for side, label in (("F", "Top"), ("B", "Bottom")):
         yield f"{side}.Mask", {"type": f"{label} Solder Mask", "thickness": stackup["mask_mm"]}
     copper = stackup["copper_mm"]
-    for i, name in enumerate(_copper_names(len(copper))):
+    for i, name in enumerate(copper_names(len(copper))):
         if i:
             d = stackup["dielectrics"][i - 1]
             yield (
@@ -136,7 +136,7 @@ def inspect(data, construction=None):
         if sexp.loads(part("version"))[1] != 20260206:
             raise HardwareError("Open and save the board in KiCad 10 before configuring profiles.")
         layers = [row[1] for row in sexp.loads(part("layers"))[1:] if row[1].endswith(".Cu")]
-        if layers != _copper_names(len(layers)):
+        if layers != copper_names(len(layers)):
             raise HardwareError("Unexpected KiCad copper layer order.")
         general, setup = part("general"), part("setup")
         thickness = _sections(general, {"thickness"})["thickness"]

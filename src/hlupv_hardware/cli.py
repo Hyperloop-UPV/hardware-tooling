@@ -27,6 +27,7 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("path", nargs="?", type=Path, help="new directory or full clone to remember")
     setup.add_argument("--dry-run", action="store_true", help="preview without cloning or saving")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
+    commands.add_parser("export", help="generate schematic and PCB review PDFs in build/")
     profiles = commands.add_parser("profile", help="manage PCB manufacturing settings")
     actions = profiles.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="show bundled manufacturer IDs")
@@ -237,6 +238,10 @@ def execute(args: argparse.Namespace) -> dict:
     root = board.repository(args.directory)
     if args.command == "check":
         return checks.check(root)
+    if args.command == "export":
+        from . import exports
+
+        return exports.review_pdfs(root)
     if args.command == "library":
         if args.action == "status":
             return library.status(root)
