@@ -49,7 +49,16 @@ class Drawings(unittest.TestCase):
             theme = Path(env["KICAD_CONFIG_HOME"]) / "10.0/colors/HLUPV-Print.json"
             self.assertEqual(theme.read_bytes(), self.theme.read_bytes())
             target = Path(args[args.index("-o") + 1])
-            if args[1] == "pcb":
+            if args[3] == "bom":
+                self.assertEqual(args[args.index("--preset") + 1], "HLUPV Assembly")
+                self.assertIn("--exclude-dnp", args)
+                target.write_text(exports.BOM_HEADER + "\n")
+            elif args[3] == "pos":
+                self.assertEqual(args[args.index("--units") + 1], "mm")
+                self.assertEqual(args[args.index("--side") + 1], "both")
+                self.assertIn("--exclude-dnp", args)
+                target.write_text(exports.POSITION_HEADER + "\n")
+            elif args[1] == "pcb":
                 self.assertIn("F.Cu,In1.Cu,In2.Cu,B.Cu,F.Silkscreen,B.Silkscreen,F.Fab,B.Fab", args)
                 self.assertIn("Edge.Cuts", args)
                 self.assertIn("--check-zones", args)
@@ -58,12 +67,47 @@ class Drawings(unittest.TestCase):
                 target.write_bytes(pdf(3))
 
         with patch.object(exports, "run", fake):
-            result = exports.review_pdfs(self.root)
+            result = exports.review_files(self.root)
         self.assertEqual(result["schematic_pages"], 3)
         self.assertEqual(len(result["pcb_pages"]), 8)
         self.assertEqual(
-            sorted(p.name for p in (self.root / "build").iterdir()), ["pcb.pdf", "schematic.pdf"]
+            sorted(p.name for p in (self.root / "build").iterdir()),
+            ["bom.csv", "pcb.pdf", "positions.csv", "schematic.pdf"],
         )
+
+    def test_variant_is_passed_to_all_exports_and_kept_separate(self):
+        project = self.root / "design/Demo.kicad_pro"
+        data = json.loads(project.read_bytes())
+        data["schematic"]["variants"] = [{"name": "Lab A"}]
+        project.write_text(json.dumps(data))
+
+        def fake(*args, **kwargs):
+            self.assertEqual(args[args.index("--variant") + 1], "Lab A")
+            target = Path(args[args.index("-o") + 1])
+            if args[3] == "pdf":
+                target.write_bytes(pdf(8 if args[1] == "pcb" else 1))
+            else:
+                target.write_text(
+                    exports.BOM_HEADER if args[3] == "bom" else exports.POSITION_HEADER
+                )
+
+        with patch.object(exports, "run", fake):
+            result = exports.review_files(self.root, variant="Lab A")
+            self.assertEqual(len(result["files"]), 4)
+            for name in result["files"]:
+                self.assertTrue(name.startswith("build/variants/Lab A/"))
+                self.assertTrue((self.root / name).is_file())
+            with self.assertRaisesRegex(HardwareError, "Unknown KiCad variant"):
+                exports.review_files(self.root, variant="Lab B")
+
+    def test_reject_unsafe_variant_paths_and_bad_csv(self):
+        for names in (["../Lab"], ["CON"], ["lab", "Lab"], ["A/B"]):
+            with self.assertRaises(HardwareError):
+                exports.variant_names({"schematic": {"variants": [{"name": n} for n in names]}})
+        csv = self.root / "bad.csv"
+        csv.write_text("Wrong,Columns\n")
+        with self.assertRaisesRegex(HardwareError, "Unexpected columns"):
+            exports._validate_csv(csv, exports.BOM_HEADER)
 
     def test_incomplete_export_never_reuses_previous_files(self):
         output = self.root / "build"
@@ -71,7 +115,7 @@ class Drawings(unittest.TestCase):
         previous = output / "schematic.pdf"
         previous.write_bytes(pdf(1))
         with patch.object(exports, "run"), self.assertRaisesRegex(HardwareError, "did not create"):
-            exports.review_pdfs(self.root)
+            exports.review_files(self.root)
         self.assertEqual(previous.read_bytes(), pdf(1))
         for invalid in (b"", pdf(3)[:-8], pdf(0), pdf(1)):
             previous.write_bytes(invalid)
@@ -81,7 +125,7 @@ class Drawings(unittest.TestCase):
     def test_missing_theme_fails_before_invoking_kicad(self):
         self.theme.unlink()
         with self.assertRaisesRegex(HardwareError, "HLUPV-Print"):
-            exports.review_pdfs(self.root)
+            exports.review_files(self.root)
 
 
 class ReviewPolicy(unittest.TestCase):
@@ -153,16 +197,22 @@ class ReviewPolicy(unittest.TestCase):
             )
         )
         self.enterContext(
-            patch.object(board_review.board, "project", return_value=(Path("Demo"), {}))
+            patch.object(
+                board_review.board,
+                "project",
+                return_value=(Path("Demo"), {"schematic": {"variants": [{"name": "Lab"}]}}),
+            )
         )
         self.enterContext(patch.object(board_review, "git", return_value=""))
         self.enterContext(patch.object(checks, "check", return_value={"ok": False}))
         export = self.enterContext(
-            patch.object(exports, "review_pdfs", return_value={"variant": "default"})
+            patch.object(exports, "review_files", return_value={"files": ["bom.csv"]})
         )
         record = board_review.review(self.root, output, "test/board", "commit", "tooling")
         self.assertFalse(record["ok"])
         self.assertEqual(json.loads((output / "review.json").read_bytes()), record)
-        export.assert_called_once()
+        self.assertIn("Lab", record["variants"])
+        self.assertEqual(export.call_count, 2)
+        export.assert_called_with(self.root, output=output, variant="Lab")
         with self.assertRaises(FileExistsError):
             board_review.review(self.root, output, "test/board", "commit", "tooling")

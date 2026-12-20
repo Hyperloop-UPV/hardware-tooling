@@ -1,5 +1,6 @@
-"""Default-variant review drawings from saved designs. Never modify editor preferences."""
+"""Native KiCad review PDFs, BOM and placement files from the same saved variant."""
 
+import csv
 import json
 import re
 from pathlib import Path
@@ -7,6 +8,40 @@ from tempfile import TemporaryDirectory
 
 from . import board, stackup
 from .tools import HardwareError, kicad, run
+
+BOM_PRESET = "HLUPV Assembly"
+BOM_HEADER = "References,Qty,Value,Footprint,Part ID,Part Revision,Description,Manufacturer,MPN"
+POSITION_HEADER = "Ref,Val,Package,PosX,PosY,Rot,Side"
+
+
+def variant_names(settings):
+    """KiCad 10 silently falls back to the base population for an unknown name."""
+    names = []
+    seen = set()
+    for entry in settings["schematic"].get("variants", []):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not name.isprintable()
+            or name.startswith((".", "-"))
+            or name.endswith((".", " "))
+            or re.search(r'[<>:"/\\|?*]', name)
+            or re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name)
+            or name.casefold() in seen
+        ):
+            raise HardwareError(f"Expected a unique portable KiCad variant name, got {name!r}.")
+        seen.add(name.casefold())
+        names.append(name)
+    return names
+
+
+def _validate_csv(path, header):
+    if path.is_symlink() or not path.is_file():
+        raise HardwareError(f"KiCad did not create {path.name}.")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        if next(csv.reader(stream), None) != header.split(","):
+            raise HardwareError(f"Unexpected columns in {path.name}; check the KiCad preset.")
 
 
 def _validate_pdf(path, expected_pages=None):
@@ -22,8 +57,10 @@ def _validate_pdf(path, expected_pages=None):
     return pages
 
 
-def review_pdfs(root: Path, *, output: Path | None = None) -> dict:
+def review_files(root: Path, *, variant: str | None = None, output: Path | None = None) -> dict:
     project, settings = board.project(root)
+    if variant is not None and variant not in variant_names(settings):
+        raise HardwareError(f"Unknown KiCad variant {variant!r}. Check the saved project.")
     resources = project.parent / "resources"
     theme = resources / "HLUPV-Print.json"
     if (
@@ -47,25 +84,34 @@ def review_pdfs(root: Path, *, output: Path | None = None) -> dict:
     pcb = project.with_suffix(".kicad_pcb")
     count, _, _ = stackup.inspect(pcb.read_bytes())
     layers = stackup.copper_names(count) + ["F.Silkscreen", "B.Silkscreen", "F.Fab", "B.Fab"]
-    build = board.output_directory(root, output)
+    base = build = board.output_directory(root, output)
+    if variant is not None:
+        folder = board.output_directory(root, base / "variants")
+        build = board.output_directory(root, folder / variant)
     with TemporaryDirectory(dir=build) as temp:
         config = Path(temp) / "config"
         themes = config / "10.0/colors"
         themes.mkdir(parents=True)
         (themes / theme.name).write_bytes(theme.read_bytes())
         schematic, layout = Path(temp) / "schematic.pdf", Path(temp) / "pcb.pdf"
-        for editor, source, target, flags in (
+        bom, positions = Path(temp) / "bom.csv", Path(temp) / "positions.csv"
+        sch = project.with_suffix(".kicad_sch")
+        for editor, kind, source, target, flags in (
             (
                 "sch",
-                project.with_suffix(".kicad_sch"),
+                "pdf",
+                sch,
                 schematic,
-                ["--exclude-pdf-property-popups"],
+                ["--theme", theme.stem, "--exclude-pdf-property-popups"],
             ),
             (
                 "pcb",
+                "pdf",
                 pcb,
                 layout,
                 [
+                    "--theme",
+                    theme.stem,
                     "--mode-multipage",
                     "--include-border-title",
                     "--check-zones",
@@ -78,14 +124,21 @@ def review_pdfs(root: Path, *, output: Path | None = None) -> dict:
                     "--no-property-popups",
                 ],
             ),
+            ("sch", "bom", sch, bom, ["--preset", BOM_PRESET, "--exclude-dnp"]),
+            (
+                "pcb",
+                "pos",
+                pcb,
+                positions,
+                ["--format", "csv", "--units", "mm", "--side", "both", "--exclude-dnp"],
+            ),
         ):
             run(
                 cli,
                 editor,
                 "export",
-                "pdf",
-                "--theme",
-                theme.stem,
+                kind,
+                *(["--variant", variant] if variant is not None else []),
                 *flags,
                 "-o",
                 str(target),
@@ -96,12 +149,13 @@ def review_pdfs(root: Path, *, output: Path | None = None) -> dict:
             )
         pages = _validate_pdf(schematic)
         _validate_pdf(layout, len(layers))
-        for path in (schematic, layout):
-            path.replace(build / path.name)
+        _validate_csv(bom, BOM_HEADER)
+        _validate_csv(positions, POSITION_HEADER)
+        files = [path.replace(build / path.name) for path in (schematic, layout, bom, positions)]
     return {
         "kicad": version,
-        "variant": "default",
-        "files": [p.name if output else f"build/{p.name}" for p in (schematic, layout)],
+        "variant": variant if variant is not None else "default",
+        "files": [p.relative_to(base if output else root).as_posix() for p in files],
         "schematic_pages": pages,
         "pcb_pages": layers,
     }

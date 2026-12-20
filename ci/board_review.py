@@ -50,7 +50,11 @@ def review(root, output, repository, sha, tooling_sha):
     passed = result["ok"] or (
         template and not result["erc"]["error"] and result.get("manufacturing", {}).get("ok", True)
     )
-    drawings = exports.review_pdfs(root, output=output)
+    drawings = exports.review_files(root, output=output)
+    variants = {
+        name: exports.review_files(root, output=output, variant=name)
+        for name in exports.variant_names(data)
+    }
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise HardwareError("The board checkout changed during review.")
     record = {
@@ -61,6 +65,7 @@ def review(root, output, repository, sha, tooling_sha):
         "template_missing_outline": template,
         "checks": result,
         "drawings": drawings,
+        "variants": variants,
     }
     (output / "review.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return record
@@ -71,7 +76,7 @@ def summary(record):
     lines = [
         "## KiCad board review",
         "",
-        f"Board `{record['board_commit']}` · KiCad `{result['kicad']}` · default variant",
+        f"Board `{record['board_commit']}` · KiCad `{result['kicad']}`",
         "",
         "| Check | Errors | Warnings | Excluded |",
         "|---|---:|---:|---:|",
@@ -91,7 +96,13 @@ def summary(record):
         lines.append("No manufacturer selected. Supplier compatibility is unchecked.")
     else:
         lines.append("Saved manufacturing settings match. Review supplier obligations manually.")
-    lines.extend(["", "Download the review artifact for the PDFs and detailed JSON reports."])
+    lines.extend(
+        [
+            "",
+            f"PDFs, BOM and positions: base design and {len(record['variants'])} named variants.",
+            "Download the review artifact for exports and detailed JSON reports.",
+        ]
+    )
     return "\n".join(lines) + "\n"
 
 
