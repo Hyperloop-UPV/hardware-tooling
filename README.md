@@ -244,7 +244,7 @@ hw part status
 
 On a fresh machine `setup` clones into `Hyperloop-UPV/ecad-library` under
 your home directory. To choose another location, give `hw setup PATH` a
-new directory outside any repository. Existing clones are checked offline;
+new directory outside any repository (e.g. `hw setup Projects/Hardware/ecad-library`). Existing clones are checked offline;
 setup leaves their branches, index and drafts alone. Keep local `main`
 aligned with `origin/main`. Avoid pushing mixed work in progress for review.
 
