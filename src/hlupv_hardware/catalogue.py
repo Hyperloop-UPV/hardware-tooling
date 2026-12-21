@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import kicad_assets
 from .passives import Passive, compare, quantity
@@ -106,6 +107,11 @@ def search(root, query):
                 [
                     record.get("description", ""),
                     record["footprint"] or "schematic-only (no footprint)",
+                    (
+                        "template " + record.get("template_type", "")
+                        if record.get("record_type") == "template"
+                        else ""
+                    ),
                     record.get("purchase_spec", ""),
                     *(
                         f"{m['manufacturer']} {m['mpn']}"
@@ -142,7 +148,72 @@ def new(root, args):
             break
     passive = args.kind != "other"
     spec = None
-    if passive:
+    if args.template:
+        if args.kind == "other":
+            if not args.instance_field:
+                raise HardwareError("A generic template needs at least one --instance-field NAME.")
+            if any(
+                (
+                    args.value,
+                    args.tolerance,
+                    args.voltage,
+                    args.power,
+                    args.dielectric,
+                    args.package,
+                    args.manufacturer,
+                    args.mpn,
+                    args.datasheet,
+                    args.spec,
+                )
+            ):
+                raise HardwareError(
+                    "Generic templates use --instance-field and CAD assets, "
+                    "not passive or part data."
+                )
+            instance_fields = args.instance_field
+            if len(set(instance_fields)) != len(instance_fields):
+                raise HardwareError("Each --instance-field must be unique.")
+            reserved = {
+                "Reference", "Footprint", "Part ID", "Part Revision",
+                "Manufacturer", "MPN", "Datasheet", "Description",
+            }
+            if any(
+                not re.fullmatch(r"[A-Za-z][A-Za-z0-9 _./+-]{0,63}", field)
+                or field in reserved
+                for field in instance_fields
+            ):
+                raise HardwareError("Invalid or reserved --instance-field name.")
+        else:
+            if args.instance_field:
+                raise HardwareError(
+                    "Resistor and capacitor templates have fixed fields; omit --instance-field."
+                )
+            if any(
+                (
+                    args.value,
+                    args.tolerance,
+                    args.voltage,
+                    args.power,
+                    args.dielectric,
+                    args.manufacturer,
+                    args.mpn,
+                    args.datasheet,
+                    args.spec,
+                )
+            ):
+                instance_requirements = (
+                    "Value, Tolerance, Voltage and Power"
+                    if args.kind == "resistor"
+                    else "Value, Tolerance, Voltage and Dielectric"
+                )
+                raise HardwareError(
+                    f"A passive template leaves {instance_requirements} for the schematic instance."
+                )
+            if not args.package:
+                raise HardwareError("Specify --package for a passive template, e.g. 0603.")
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", args.package):
+                raise HardwareError("Invalid package.")
+    elif passive:
         if args.mpn or args.manufacturer or args.spec or args.datasheet or args.description:
             raise HardwareError(
                 "Use 'other' for exact manufacturer parts or custom specifications."
@@ -165,8 +236,18 @@ def new(root, args):
         if not (fp_ref or args.no_footprint):
             shared = {p["footprint"] for p in items if p["footprint"] is not None}
             fp_ref = kicad_assets.standard_footprint(spec, shared)
+    elif args.template:
+        if args.kind in ("resistor", "capacitor"):
+            symbol_ref = symbol_ref or ("Device:R" if args.kind == "resistor" else "Device:C")
+        if not fp_ref and args.kind in ("resistor", "capacitor"):
+            shared = {p["footprint"] for p in items if p["footprint"] is not None}
+            fp_ref = kicad_assets.standard_footprint(
+                SimpleNamespace(kind=args.kind, package=args.package), shared
+            )
     if args.symbol_name and not args.symbol:
         raise HardwareError("--symbol-name requires --symbol FILE.kicad_sym.")
+    if args.template and args.kind != "other" and args.no_footprint:
+        raise HardwareError("Passive templates require a PCB footprint.")
     if not (fp_ref or args.no_footprint):
         raise HardwareError("Choose --footprint NAME, or --no-footprint for a schematic-only part.")
     manual = {"source": args.source or "", "license": args.license or ""}
@@ -178,6 +259,14 @@ def new(root, args):
     record_path, symbol_path, *footprint_files = paths(identifier, 1, fp_name)
     fp_path = footprint_files[0] if footprint_files else None
     existing = [p for p in items if p["footprint"] == fp_name]
+    template_type = args.kind if args.kind != "other" else "component"
+    if args.template and any(
+        p.get("record_type") == "template"
+        and p.get("template_type") == template_type
+        and p["footprint"] == fp_name
+        for p in items
+    ):
+        raise HardwareError(f"Existing {template_type} template for {fp_name}.")
     if fp_path is not None:
         target = safe_path(root, fp_path)
         if target.exists() and fp_data is not None:
@@ -190,16 +279,37 @@ def new(root, args):
             fp_origin = existing[0]["provenance"]["footprint"]
             if not target.is_file():
                 raise HardwareError(f"Restore the missing shared footprint first: {fp_path}")
+    instance_fields = []
+    if args.template and args.kind in ("resistor", "capacitor"):
+        instance_fields = (
+            ["Value", "Tolerance", "Voltage", "Power"]
+            if args.kind == "resistor"
+            else ["Value", "Tolerance", "Voltage", "Dielectric"]
+        )
+    elif args.template:
+        instance_fields = args.instance_field
+    if args.template:
+        description = args.description or (
+            f"{args.package} {args.kind} template; populate its instance fields in the schematic."
+        )
+    else:
+        description = spec.specification() if spec else args.description or ""
     record = {
         "schema_version": 1,
         "part_id": identifier,
         "revision": 1,
-        "description": spec.specification() if spec else args.description or "",
+        "description": description,
         "footprint": fp_name,
         "provenance": {
             "symbol": manual,
         },
     }
+    if args.template:
+        record.update(
+            record_type="template",
+            template_type=template_type,
+            instance_fields=instance_fields,
+        )
     if fp_path is not None:
         record["provenance"]["footprint"] = fp_origin
     if args.manufacturer or args.mpn or args.datasheet:
@@ -214,7 +324,7 @@ def new(root, args):
                     for k, v in record["manufacturer_parts"][0].items()
                 ):
                     raise HardwareError(f"Manufacturer and MPN already listed in {label(item)}.")
-    if spec or args.spec or "manufacturer_parts" not in record:
+    if not args.template and (spec or args.spec or "manufacturer_parts" not in record):
         record["purchase_spec"] = spec.specification() if spec else args.spec or ""
     if spec:
         for item in existing:
@@ -242,7 +352,7 @@ def new(root, args):
         for key in ("source", "license")
     ):
         missing.append("complete description and CAD provenance in the record")
-    if not record.get("manufacturer_parts") and not record.get("purchase_spec"):
+    if not args.template and not record.get("manufacturer_parts") and not record.get("purchase_spec"):
         missing.append("complete purchase_spec in the record")
     if not args.dry_run:
         created = []

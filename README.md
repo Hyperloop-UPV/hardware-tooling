@@ -257,7 +257,8 @@ before the command, `HW_ECAD_LIBRARY`, a library clone you're working inside,
 then the saved path. Unset the variable before changing the default.
 
 The board submodule is for consumption only. The CLI loads the validator and schema
-from the pinned `v0.1.0` commit in the clone, ignoring edits to library tools.
+from the exact ECAD commit pinned by the hardware-tooling release, ignoring edits
+to library tools in the working clone.
 
 ### Create and inspect
 
@@ -271,6 +272,10 @@ hw symbol search Device:R
 hw footprint search Resistor_SMD 0603
 hw part new resistor --value 10k --package 0603 --tolerance 10 --power 100mW --voltage 50V --dry-run
 hw part new capacitor --value 4u7 --package 0805 --tolerance 10 --voltage 25V --dielectric X7R --dry-run
+hw part new resistor --template --package 0603 --dry-run
+hw part new capacitor --template --package 0603 --dry-run
+hw part new --template --symbol Device:Q_NPN_BCE --footprint Package_TO_SOT_SMD:SOT-23 \
+  --instance-field "Collector current" --instance-field "Voltage rating" --dry-run
 hw part status
 ```
 
@@ -280,6 +285,23 @@ first for one shared nominal footprint such as `R_0603_1608Metric`, then
 in KiCad's `Resistor_SMD` or `Capacitor_SMD` library. Package codes here
 are imperial. Hand-solder and specialized variants require explicit selection.
 The CLI never guesses ratings or chooses between ambiguous footprints.
+
+Use `--template` for a reusable passive CAD template rather than a purchasable
+passive specification. A resistor template carries blank `Value`, `Tolerance`,
+`Voltage` and `Power` properties; a capacitor template carries blank `Value`,
+`Tolerance`, `Voltage` and `Dielectric` properties. Populate these properties
+on each placed schematic instance. The board's Verified parts check verifies
+that these fields are populated and valid, so the schematic is the requirements
+source; no separate requirements file is needed. A template cannot claim a
+manufacturer or MPN. Create a regular part record instead when the library
+should identify a specific approved component or a reusable controlled passive
+specification.
+
+For a non-passive template, use `hw part new --template` with an explicit
+`--symbol`, optional `--footprint`, and one or more repeatable `--instance-field`
+options. Each listed property is added blank to the shared symbol and must be
+populated on every schematic instance. These generic fields are required but
+otherwise free-form; choose names that describe the design requirement.
 
 ### Select or import CAD
 

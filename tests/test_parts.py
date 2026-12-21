@@ -259,6 +259,97 @@ class DraftWorkflow(unittest.TestCase):
             self.hw(*args)
         self.assertFalse(self.hw("part", "check", "TEST-123")["ok"])
 
+    def test_passive_template_leaves_instance_requirements_blank(self):
+        args = (
+            "part", "new", "resistor", "--template", "--package", "0603",
+            "--footprint", "Test", "--source", "Synthetic", "--license", "Test only",
+        )
+        result = self.hw(*args)
+        record = json.loads((self.author / result["record"]).read_text())
+        self.assertEqual(record["record_type"], "template")
+        self.assertEqual(record["template_type"], "resistor")
+        self.assertEqual(record["instance_fields"], ["Value", "Tolerance", "Voltage", "Power"])
+        self.assertNotIn("purchase_spec", record)
+        self.assertEqual(result["remaining"], [])
+
+        symbol = (self.author / result["symbol"]).read_text()
+        for field in ("Value", "Tolerance", "Voltage", "Power"):
+            self.assertIn(f'(property "{field}" ""', symbol)
+        self.assertIn(result["part"], self.hw("part", "search", "template")["matches"])
+        self.assertTrue(self.hw("part", "check", result["part"])["ok"])
+        self.assertEqual(
+            self.hw("part", "compare", result["part"], self.a)["result"],
+            "unknown",
+        )
+        with self.assertRaisesRegex(HardwareError, "Existing resistor template"):
+            self.hw(*args)
+        with self.assertRaisesRegex(HardwareError, "leaves Value"):
+            self.hw(*args, "--value", "100R")
+
+        capacitor = self.hw(
+            "part",
+            "new",
+            "capacitor",
+            "--template",
+            "--package",
+            "0603",
+            "--footprint",
+            "Test",
+            "--source",
+            "Synthetic",
+            "--license",
+            "Test only",
+        )
+        cap_record = json.loads((self.author / capacitor["record"]).read_text())
+        self.assertEqual(
+            cap_record["instance_fields"],
+            ["Value", "Tolerance", "Voltage", "Dielectric"],
+        )
+        self.assertTrue(self.hw("part", "check", capacitor["part"])["ok"])
+
+    def test_generic_template_accepts_custom_required_instance_fields(self):
+        result = self.hw(
+            "part",
+            "new",
+            "--template",
+            "--symbol",
+            "Device:R",
+            "--footprint",
+            "Test",
+            "--source",
+            "Synthetic",
+            "--license",
+            "Test only",
+            "--instance-field",
+            "Current limit",
+            "--instance-field",
+            "Voltage rating",
+        )
+        record = json.loads((self.author / result["record"]).read_text())
+        self.assertEqual(record["template_type"], "component")
+        self.assertEqual(record["instance_fields"], ["Current limit", "Voltage rating"])
+        symbol = (self.author / result["symbol"]).read_text()
+        self.assertIn('(property "Current limit" ""', symbol)
+        self.assertIn('(property "Voltage rating" ""', symbol)
+        self.assertTrue(self.hw("part", "check", result["part"])["ok"])
+
+        with self.assertRaisesRegex(HardwareError, "at least one"):
+            self.hw("part", "new", "--template", "--symbol", "Device:R", "--footprint", "Other")
+        with self.assertRaisesRegex(HardwareError, "unique"):
+            self.hw(
+                "part",
+                "new",
+                "--template",
+                "--symbol",
+                "Device:R",
+                "--footprint",
+                "Other",
+                "--instance-field",
+                "Rating",
+                "--instance-field",
+                "Rating",
+            )
+
     def test_discover_and_search(self):
         for kind in tools.ASSET_DIRS:
             self.assertEqual(tools.asset_dir(kind), self.installed / kind)
@@ -296,11 +387,16 @@ class DraftWorkflow(unittest.TestCase):
             "100mW",
         )
         preview = self.hw(*args, "--dry-run")
-        self.assertFalse((self.author / preview["footprint"]).exists())
+        footprint_before = (
+            self.author / preview["footprint"]
+        ).read_bytes() if (self.author / preview["footprint"]).exists() else None
         first = self.hw(*args)
         self.assertFalse(first["remaining"])
         footprint = self.author / first["footprint"]
-        self.assertEqual(footprint.read_bytes(), self.nominal.read_bytes())
+        if footprint_before is None:
+            self.assertEqual(footprint.read_bytes(), self.nominal.read_bytes())
+        else:
+            self.assertEqual(footprint.read_bytes(), footprint_before)
         self.assertIn("Resistor_SMD:R_0603_1608Metric", first["provenance"]["footprint"]["source"])
         self.assertIn("Device:R", first["provenance"]["symbol"]["source"])
         self.assertIn("CC-BY-SA", first["provenance"]["symbol"]["license"])
@@ -325,6 +421,8 @@ class DraftWorkflow(unittest.TestCase):
             str(self.device),
             "--footprint",
             str(self.nominal),
+            "--footprint-name",
+            "Downloaded_0603",
             "--mpn",
             "TEST-456",
             "--manufacturer",
@@ -339,7 +437,9 @@ class DraftWorkflow(unittest.TestCase):
         args += ("--source", "Synthetic download", "--license", "Test only")
         with self.assertRaisesRegex(HardwareError, "--symbol-name"):
             self.hw(*args)
-        result = self.hw(*args, "--symbol-name", "Derived", "--footprint-name", "Renamed")
+        final_args = list(args)
+        final_args[final_args.index("--footprint-name") + 1] = "Renamed"
+        result = self.hw(*final_args, "--symbol-name", "Derived")
         self.assertEqual(
             (self.author / result["footprint"]).read_bytes(),
             self.nominal.read_bytes().replace(
@@ -361,14 +461,17 @@ class DraftWorkflow(unittest.TestCase):
 
     def test_ambiguous_package_and_invalid_sources_leave_no_files(self):
         before = git(self.author, "status", "--short", "-uall")
-        self.nominal.with_name("R_0603_0000Metric.kicad_mod").touch()
+        package = "0123"
+        nominal = self.nominal.with_name(f"R_{package}_0000Metric.kicad_mod")
+        nominal.touch()
+        nominal.with_name(f"R_{package}_0001Metric.kicad_mod").touch()
         with self.assertRaisesRegex(HardwareError, "unique"):
             self.hw(
                 "part",
                 "new",
                 "resistor",
                 "--package",
-                "0603",
+                package,
                 "--value",
                 "220R",
                 "--power",

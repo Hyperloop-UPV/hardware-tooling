@@ -194,6 +194,11 @@ def symbol(ref, args, record, spec):
         "Part Revision": "1",
         "Footprint": f"HLUPV_Footprints:{footprint}" if footprint is not None else "",
     }
+    if record.get("record_type") == "template":
+        updated["Value"] = ""
+        for field in record["instance_fields"]:
+            if field != "Value":
+                updated[field] = ""
     if record["description"]:
         updated["Description"] = record["description"]
     elif "Description" in fields:

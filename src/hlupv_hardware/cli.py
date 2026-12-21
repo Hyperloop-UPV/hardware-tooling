@@ -121,6 +121,18 @@ def parser() -> argparse.ArgumentParser:
     )
     new.add_argument("--symbol-name", help="select a symbol in a downloaded .kicad_sym")
     new.add_argument("--dry-run", action="store_true")
+    new.add_argument(
+        "--instance-field",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="required schematic instance field for a generic template (repeatable)",
+    )
+    new.add_argument(
+        "--template",
+        action="store_true",
+        help="create a reusable template; set its requirements on each schematic instance",
+    )
     for action, help_text in (
         ("check", "validate each selection independently"),
         ("share", "push snapshots without creating pull requests"),

@@ -15,7 +15,7 @@ from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "596584aa0f1046dda7968a3653e3bafdda529017"
+VERIFIER = "6e58a7011a0f8b6ca130aada9f5d21718da33eb6"
 
 
 def blob(root, commit, path):

@@ -9,8 +9,19 @@ from tempfile import TemporaryDirectory
 from . import board, stackup
 from .tools import HardwareError, kicad, run
 
-BOM_PRESET = "HLUPV Assembly"
-BOM_HEADER = "References,Qty,Value,Footprint,Part ID,Part Revision,Description,Manufacturer,MPN"
+BOM_FIELDS = (
+    "Reference", "Value", "Footprint", "Part ID", "Part Revision", "Description",
+    "Manufacturer", "MPN", "Tolerance", "Voltage", "Power", "Dielectric", "QUANTITY",
+)
+BOM_LABELS = (
+    "Refs", "Value", "Footprint", "Part ID", "Part Revision", "Description",
+    "Manufacturer", "MPN", "Tolerance", "Voltage", "Power", "Dielectric", "Qty",
+)
+BOM_GROUP_BY = (
+    "Value", "Footprint", "Part ID", "Part Revision", "Manufacturer", "MPN",
+    "Tolerance", "Voltage", "Power", "Dielectric",
+)
+BOM_HEADER = ",".join(BOM_LABELS)
 POSITION_HEADER = "Ref,Val,Package,PosX,PosY,Rot,Side"
 
 
@@ -124,7 +135,21 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
                     "--no-property-popups",
                 ],
             ),
-            ("sch", "bom", sch, bom, ["--preset", BOM_PRESET, "--exclude-dnp"]),
+            (
+                "sch",
+                "bom",
+                sch,
+                bom,
+                [
+                    "--fields",
+                    ",".join(BOM_FIELDS),
+                    "--labels",
+                    ",".join(BOM_LABELS),
+                    "--group-by",
+                    ",".join(BOM_GROUP_BY),
+                    "--exclude-dnp",
+                ],
+            ),
             (
                 "pcb",
                 "pos",

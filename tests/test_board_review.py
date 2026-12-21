@@ -50,7 +50,12 @@ class Drawings(unittest.TestCase):
             self.assertEqual(theme.read_bytes(), self.theme.read_bytes())
             target = Path(args[args.index("-o") + 1])
             if args[3] == "bom":
-                self.assertEqual(args[args.index("--preset") + 1], "HLUPV Assembly")
+                fields = args[args.index("--fields") + 1]
+                self.assertIn("Tolerance", fields)
+                self.assertIn("Voltage", fields)
+                self.assertIn("Power", fields)
+                self.assertIn("Dielectric", fields)
+                self.assertIn("Tolerance", args[args.index("--group-by") + 1])
                 self.assertIn("--exclude-dnp", args)
                 target.write_text(exports.BOM_HEADER + "\n")
             elif args[3] == "pos":
