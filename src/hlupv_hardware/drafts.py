@@ -24,7 +24,7 @@ def dependencies(root):
         for row in rows:
             if set(row) != {"part_id", "revision", "commit"}:
                 raise ValueError("expected part_id, revision and commit")
-            catalogue.paths(row["part_id"], row["revision"], "checked")
+            catalogue.paths(row["part_id"], row["revision"], None)
             if not re.fullmatch("[0-9a-f]{40}", row["commit"]) or catalogue.label(row) in seen:
                 raise ValueError("invalid or duplicate draft")
             seen.add(catalogue.label(row))

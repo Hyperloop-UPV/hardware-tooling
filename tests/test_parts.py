@@ -107,6 +107,8 @@ class DraftWorkflow(unittest.TestCase):
         self.device.write_text(
             """(kicad_symbol_lib (version 20251024)
   (symbol "R"
+    (in_bom no)
+    (on_board yes)
     (property "Reference" "R" (at 0 0 0))
     (property "Value" "R" (at 0 0 0))
     (property "Description" "Example (test) symbol")
@@ -174,6 +176,41 @@ class DraftWorkflow(unittest.TestCase):
             "--license",
             "Test only",
         )["part"]
+
+    def schematic_only(self):
+        return self.hw(
+            "part",
+            "new",
+            "--no-footprint",
+            "--symbol",
+            "Device:Derived",
+            "--description",
+            "Synthetic off-board device",
+            "--spec",
+            "Fixture only",
+        )
+
+    def test_schematic_only_draft_uses_only_record_and_symbol(self):
+        part = self.schematic_only()
+        self.assertIsNone(part["footprint"])
+        self.assertEqual(part["remaining"], [])
+        record = json.loads((self.author / part["record"]).read_bytes())
+        self.assertIsNone(record["footprint"])
+        self.assertNotIn("footprint", record["provenance"])
+        symbol = (self.author / part["symbol"]).read_text()
+        self.assertIn('(property "Footprint" ""', symbol)
+        self.assertIn("(in_bom yes)", symbol)
+        self.assertIn("(on_board no)", symbol)
+        self.assertNotIn("(on_board yes)", symbol)
+        self.assertIn(part["part"], self.hw("part", "search", "schematic-only")["matches"])
+        self.assertTrue(self.hw("part", "check", part["part"])["ok"])
+        self.hw("library", "add", part["part"])
+        preview = drafts.check_edits(self.board, self.sub)
+        self.assertEqual(set(preview), {Path(part["record"]), Path(part["symbol"])})
+        for path in preview:
+            (self.sub / path).unlink()
+        self.hw("library", "sync")
+        self.assertEqual(drafts.check_edits(self.board, self.sub), preview)
 
     def test_search_create_and_check(self):
         with self.assertRaisesRegex(HardwareError, "Existing specification"):
@@ -479,7 +516,7 @@ class DraftWorkflow(unittest.TestCase):
             self.assertEqual(git(self.remote, "rev-parse", second), sha)
 
     def test_release_transition(self):
-        self.hw("library", "add", self.a, self.b)
+        self.hw("library", "add", self.a, self.b, self.schematic_only()["part"])
         git(self.board, "add", drafts.LOCK.as_posix())
         git(self.board, "commit", "-m", "board uses drafts")
         files = drafts.check_edits(self.board, self.sub)
