@@ -23,15 +23,17 @@ def paths(part_id, revision, footprint):
         or revision < 1
     ):
         raise HardwareError("Invalid part ID or revision.")
+    assets = (
+        Path("parts") / part_id / f"{revision}.json",
+        SYMBOLS / f"{part_id}_R{revision}.kicad_sym",
+    )
+    if footprint is None:
+        return assets
     if not isinstance(footprint, str) or not re.fullmatch(
         r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,119}", footprint
     ):
         raise HardwareError(f"Invalid footprint name: {footprint!r}")
-    return (
-        Path("parts") / part_id / f"{revision}.json",
-        SYMBOLS / f"{part_id}_R{revision}.kicad_sym",
-        FOOTPRINTS / f"{footprint}.kicad_mod",
-    )
+    return (*assets, FOOTPRINTS / f"{footprint}.kicad_mod")
 
 
 def safe_path(root, relative):
@@ -103,7 +105,7 @@ def search(root, query):
             dict.fromkeys(
                 [
                     record.get("description", ""),
-                    record["footprint"],
+                    record["footprint"] or "schematic-only (no footprint)",
                     record.get("purchase_spec", ""),
                     *(
                         f"{m['manufacturer']} {m['mpn']}"
@@ -160,32 +162,34 @@ def new(root, args):
     fp_ref = args.footprint
     if spec:
         symbol_ref = symbol_ref or ("Device:R" if spec.kind == "resistor" else "Device:C")
-        fp_ref = fp_ref or kicad_assets.standard_footprint(spec, {p["footprint"] for p in items})
+        if not (fp_ref or args.no_footprint):
+            shared = {p["footprint"] for p in items if p["footprint"] is not None}
+            fp_ref = kicad_assets.standard_footprint(spec, shared)
     if args.symbol_name and not args.symbol:
         raise HardwareError("--symbol-name requires --symbol FILE.kicad_sym.")
-    if not fp_ref:
-        raise HardwareError(
-            "Choose --footprint NAME; package alone does not determine pad geometry."
-        )
+    if not (fp_ref or args.no_footprint):
+        raise HardwareError("Choose --footprint NAME, or --no-footprint for a schematic-only part.")
     manual = {"source": args.source or "", "license": args.license or ""}
     fp_name, fp_data, fp_origin = fp_ref, None, manual
-    if ":" in fp_ref or fp_ref.lower().endswith(".kicad_mod"):
+    if fp_ref and (":" in fp_ref or fp_ref.lower().endswith(".kicad_mod")):
         fp_name, fp_data, fp_origin = kicad_assets.footprint(fp_ref, args)
     elif args.footprint_name:
         raise HardwareError("--footprint-name requires an imported footprint.")
-    record_path, symbol_path, fp_path = paths(identifier, 1, fp_name)
+    record_path, symbol_path, *footprint_files = paths(identifier, 1, fp_name)
+    fp_path = footprint_files[0] if footprint_files else None
     existing = [p for p in items if p["footprint"] == fp_name]
-    target = safe_path(root, fp_path)
-    if target.exists() and fp_data is not None:
-        if target.read_bytes().replace(b"\r\n", b"\n") != fp_data:
-            raise HardwareError(
-                f"Different land pattern already exists: {fp_name}. Review it before reuse."
-            )
-        fp_data = None
-    if existing:
-        fp_origin = existing[0]["provenance"]["footprint"]
-        if not target.is_file():
-            raise HardwareError(f"Restore the missing shared footprint first: {fp_path}")
+    if fp_path is not None:
+        target = safe_path(root, fp_path)
+        if target.exists() and fp_data is not None:
+            if target.read_bytes().replace(b"\r\n", b"\n") != fp_data:
+                raise HardwareError(
+                    f"Different land pattern already exists: {fp_name}. Review it before reuse."
+                )
+            fp_data = None
+        if existing:
+            fp_origin = existing[0]["provenance"]["footprint"]
+            if not target.is_file():
+                raise HardwareError(f"Restore the missing shared footprint first: {fp_path}")
     record = {
         "schema_version": 1,
         "part_id": identifier,
@@ -194,9 +198,10 @@ def new(root, args):
         "footprint": fp_name,
         "provenance": {
             "symbol": manual,
-            "footprint": fp_origin,
         },
     }
+    if fp_path is not None:
+        record["provenance"]["footprint"] = fp_origin
     if args.manufacturer or args.mpn or args.datasheet:
         if not (args.manufacturer and args.mpn and args.datasheet):
             raise HardwareError("Supply --manufacturer, --mpn and --datasheet together.")
@@ -220,7 +225,7 @@ def new(root, args):
         files[symbol_path], record["provenance"]["symbol"] = kicad_assets.symbol(
             symbol_ref, args, record, spec
         )
-    if fp_data is not None:
+    if fp_path is not None and fp_data is not None:
         files[fp_path] = fp_data
     files[record_path] = (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
     for path in files:
@@ -228,7 +233,7 @@ def new(root, args):
             raise HardwareError(f"Already exists: {path}")
     missing = [
         str(p)
-        for p in (symbol_path, fp_path)
+        for p in (symbol_path, *footprint_files)
         if p not in files and not safe_path(root, p).is_file()
     ]
     if not record["description"] or any(
@@ -257,7 +262,7 @@ def new(root, args):
         "part": label(record),
         "record": str(record_path),
         "symbol": str(symbol_path),
-        "footprint": str(fp_path),
+        "footprint": str(fp_path) if fp_path is not None else None,
         "provenance": record["provenance"],
         "remaining": missing,
     }

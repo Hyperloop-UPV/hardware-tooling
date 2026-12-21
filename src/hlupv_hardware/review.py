@@ -15,7 +15,7 @@ from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "debc22a2d10f8c9a405ae4e9ea37cc3a48283526"
+VERIFIER = "596584aa0f1046dda7968a3653e3bafdda529017"
 
 
 def blob(root, commit, path):
@@ -214,9 +214,9 @@ def submit(root, record, *, dry_run=False, message=None, share_only=False):
             return {**item, "pr": prs[0]["url"]}
         body = (
             f"Part: {catalogue.label(record)}\n\n{record['description']}\n\n"
-            f"Footprint: {record['footprint']}\n\n"
+            f"Footprint: {record['footprint'] or 'None (schematic-only)'}\n\n"
             f"{record.get('datasheet') or record.get('purchase_spec')}\n\n"
-            "Check the electrical pinout, land pattern, purchasing choices and provenance."
+            "Check the symbol, any land pattern, purchasing choices and provenance."
         )
         url = run(
             "gh",

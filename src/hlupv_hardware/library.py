@@ -130,6 +130,19 @@ def published(folder, tag):
     if not remote:
         raise HardwareError(f"No published tag {tag}.")
     commit = remote.split()[0]
+    try:
+        git(folder, "--no-replace-objects", "cat-file", "-e", review.VERIFIER + "^{commit}")
+    except HardwareError:
+        # A board pinned to an earlier release may not have the new tooling's validator yet.
+        git(
+            folder,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            REMOTE,
+            review.VERIFIER,
+            timeout=180,
+        )
     evidence = review.verifier(
         folder,
         """

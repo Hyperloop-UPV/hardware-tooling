@@ -290,6 +290,7 @@ The CLI never guesses ratings or chooses between ambiguous footprints.
 | `--symbol Device:R_Small` | Use the selected installed symbol. |
 | `--symbol ./vendor.kicad_sym --symbol-name Example` | Select a downloaded symbol. Omit the name only for a single-symbol file. |
 | `--footprint ./vendor.kicad_mod --footprint-name Example` | Import a downloaded footprint. The optional new name changes the library identifier only. |
+| `--no-footprint` | Author a schematic-only physical part, such as a replaceable fuse. The imported symbol has a blank footprint and **Exclude from board** enabled. |
 
 ```sh
 hw part new --manufacturer Example --mpn TEST-123 --datasheet https://example.invalid/test --symbol ./vendor.kicad_sym --symbol-name Test --footprint ./vendor.kicad_mod --source "Example CAD rev 3" --license "Example license" --dry-run
@@ -344,7 +345,7 @@ hw library sync
 
 `add` validates each part against `main` in a temporary worktree, then
 creates or reuses a local commit on `part/<ID>-r<revision>` in the authoring
-clone. Only the record, symbol and referenced footprint enter the snapshot.
+clone. Only the record, symbol and any referenced footprint enter the snapshot.
 Shared footprints must be identical. Run `add` again to adopt a correction.
 `remove` changes the dependency list only; remove any placements in KiCad.
 

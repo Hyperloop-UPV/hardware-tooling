@@ -109,7 +109,11 @@ def parser() -> argparse.ArgumentParser:
         "license",
     ):
         new.add_argument("--" + option)
-    new.add_argument("--footprint", help="shared name, Library:Name or path to .kicad_mod")
+    placement = new.add_mutually_exclusive_group()
+    placement.add_argument("--footprint", help="shared name, Library:Name or path to .kicad_mod")
+    placement.add_argument(
+        "--no-footprint", action="store_true", help="schematic-only physical part"
+    )
     new.add_argument("--footprint-name", help="new shared name for an imported footprint")
     new.add_argument(
         "--symbol",

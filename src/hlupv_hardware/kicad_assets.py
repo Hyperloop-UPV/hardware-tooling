@@ -182,13 +182,17 @@ def symbol(ref, args, record, spec):
     if name not in entries:
         raise HardwareError(f"Symbol {name} not found in {ref}.")
     geometry, fields = _flatten(entries, name)
+    footprint = record["footprint"]
+    if footprint is None:
+        geometry = [form for form in geometry if not re.match(r"\((in_bom|on_board)\s", form)]
+        geometry.extend(["(in_bom yes)", "(on_board no)"])
     identifier = record["part_id"]
     new_name = identifier + "_R1"
     origin["source"] += f"; symbol {name} adapted for {new_name} (identity and fields)"
     updated = {
         "Part ID": identifier,
         "Part Revision": "1",
-        "Footprint": "HLUPV_Footprints:" + record["footprint"],
+        "Footprint": f"HLUPV_Footprints:{footprint}" if footprint is not None else "",
     }
     if record["description"]:
         updated["Description"] = record["description"]
