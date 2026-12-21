@@ -29,6 +29,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
     export = commands.add_parser("export", help="write KiCad PDFs, BOM and positions to build/")
     export.add_argument("--variant", help="named KiCad variant (default: base design)")
+    commands.add_parser("package", help="preview bare-board Gerbers and all assembly variants")
     profiles = commands.add_parser("profile", help="manage PCB manufacturing settings")
     actions = profiles.add_subparsers(dest="action", required=True)
     actions.add_parser("list", help="show bundled manufacturer IDs")
@@ -243,6 +244,10 @@ def execute(args: argparse.Namespace) -> dict:
         from . import exports
 
         return exports.review_files(root, variant=args.variant)
+    if args.command == "package":
+        from . import fabrication
+
+        return fabrication.preview_package(root)
     if args.command == "library":
         if args.action == "status":
             return library.status(root)

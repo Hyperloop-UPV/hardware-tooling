@@ -171,6 +171,7 @@ select another checkout. The library submodule is a separate repository.
 | `hw check` | Run local ERC, DRC and schematic–PCB parity, plus profile verification when configured. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
 | `hw export` | Export the base design to `build/`: `schematic.pdf`, `pcb.pdf`, `bom.csv` and `positions.csv`. |
 | `hw export --variant Lab` | Export the same files for a named KiCad variant to `build/variants/Lab/`. |
+| `hw package` | Preview a bare-board Gerber and drill ZIP under `build/fabrication/` and export review files for all variants. |
 
 Sync never upgrades the pin. It refuses to overwrite local library edits,
 pending dependency changes, a different working branch or a detached commit

@@ -1,0 +1,153 @@
+name: Publish a manufacturing release
+
+on:
+  workflow_call:
+    inputs:
+      assembly_revision:
+        required: true
+        type: string
+      publish:
+        default: false
+        type: boolean
+
+jobs:
+  stage:
+    name: Stage manufacturing candidate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    container:
+      image: kicad/kicad@sha256:95b9db852c7025111dcbe2cd774e2a102522fad71d74c0257807368513180793
+      options: --user 0:0
+    outputs:
+      release_id: ${{ steps.stage.outputs.release_id }}
+      manifest_sha: ${{ steps.stage.outputs.manifest_sha }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+      artifact_url: ${{ steps.artifact.outputs.artifact-url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: board
+          persist-credentials: false
+          submodules: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          python-version: "3.12"
+          working-directory: tooling
+          enable-cache: false
+      - name: Read the committed library pin
+        id: dependency
+        working-directory: tooling
+        run: |
+          uv sync --locked
+          uv run --locked python -m ci.board_review pin
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Hyperloop-UPV/ecad-library
+          ref: ${{ steps.dependency.outputs.pin }}
+          path: board/design/ecad-library
+          persist-credentials: false
+      - name: Check reviewed main and stage the release files
+        id: stage
+        working-directory: tooling
+        env:
+          TOOLING_SHA: ${{ job.workflow_sha }}
+          ASSEMBLY_REVISION: ${{ inputs.assembly_revision }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --locked python -m ci.manufacturing_release
+      - name: Keep the exact candidate for review
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: manufacturing-${{ steps.stage.outputs.release_id }}-${{ github.run_attempt }}
+          path: release-candidate/
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Publish reviewed manufacturing candidate
+    if: >-
+      inputs.publish && github.run_attempt == '1' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: stage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: manufacturing-release
+      url: ${{ needs.stage.outputs.artifact_url }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Require independent approval for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then
+            echo "::error::Dispatch a new run to obtain a new manufacturing approval."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e --arg actor "$GITHUB_ACTOR" '
+              any(.[]; .state == "approved" and
+                (.user.login | ascii_downcase) != ($actor | ascii_downcase) and
+                any(.environments[]; .name == "manufacturing-release"))
+            ' >/dev/null
+      - name: Require GitHub immutable releases before writing anything
+        env:
+          GH_TOKEN: ${{ secrets.MANUFACTURING_SETTINGS_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the environment secret MANUFACTURING_SETTINGS_TOKEN."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/immutable-releases" --jq .enabled | grep -Fxq true
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          artifact-ids: ${{ needs.stage.outputs.artifact_id }}
+          path: staged
+      - name: Verify the staged bytes and publish them without regenerating
+        working-directory: staged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.stage.outputs.release_id }}
+          MANIFEST_SHA: ${{ needs.stage.outputs.manifest_sha }}
+          TOOLING_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -o pipefail
+          printf '%s  release-manifest.json\n' "$MANIFEST_SHA" | sha256sum --strict --check
+          jq -e --arg id "$RELEASE_ID" --arg repo "$GITHUB_REPOSITORY" \
+            --arg sha "$GITHUB_SHA" --arg tooling "$TOOLING_SHA" '
+              .release_id == $id and .repository == $repo and
+              .board_commit == $sha and .tooling_commit == $tooling and
+              (.assets | length == 2)
+            ' release-manifest.json >/dev/null
+          fabrication="$(jq -er '.fabrication.archive' release-manifest.json)"
+          dossier="$RELEASE_ID-dossier.zip"
+          for file in "$fabrication" "$dossier"; do
+            digest="$(jq -er --arg file "$file" '.assets[$file]' release-manifest.json)"
+            printf '%s  %s\n' "$digest" "$file" | sha256sum --strict --check
+          done
+          # Never move a tag or reuse one created outside this workflow.
+          gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_ID" |
+            jq -e --arg ref "refs/tags/$RELEASE_ID" 'all(.[]; .ref != $ref)' >/dev/null
+          gh release create "$RELEASE_ID" "$fabrication" "$dossier" release-manifest.json \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_ID" \
+            --notes "Manufacturing release for \`$GITHUB_SHA\`. Reviewed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_ID" --jq '.object.sha' |
+            grep -Fxq "$GITHUB_SHA"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_ID" --jq .immutable |
+            grep -Fx true >/dev/null
