@@ -7,6 +7,8 @@ from pathlib import Path
 from . import library
 from .tools import HardwareError, git
 
+DESIGN_ID = re.compile(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]{2,}")
+
 
 def repository(directory: Path) -> Path:
     root = Path(git(directory, "rev-parse", "--show-toplevel")).resolve()
@@ -70,7 +72,7 @@ def initialize(
     fields = data["text_variables"]
     if path.stem != "Board" or fields.get("DESIGN_ID") != "UNASSIGNED":
         raise HardwareError("Initialization requires an unassigned Board.kicad_pro template.")
-    if not re.fullmatch(r"[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]{2,}", design_id):
+    if not DESIGN_ID.fullmatch(design_id):
         raise HardwareError("Use an uppercase family and sequential design ID such as LCU-02.")
     name = name.strip()
     if designer is None:
