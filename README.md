@@ -29,7 +29,7 @@ curl -LsSf https://astral.sh/uv/0.13.15/install.sh | sh
 ```
 
 Open a new terminal. Go to the [successful main builds](https://github.com/Hyperloop-UPV/hardware-tooling/actions/workflows/test.yml?query=branch%3Amain+event%3Apush+is%3Asuccess)
-and open the run recommended by your team, or the latest one. Copy the
+and open the run (click on it) recommended by your team, or the latest one. Copy the
 **Install or update hw** command from its summary and run it in PowerShell
 or Bash. It installs the tested commit and its pinned runtime dependencies
 for your user. You can use the same command to update or return to an earlier
