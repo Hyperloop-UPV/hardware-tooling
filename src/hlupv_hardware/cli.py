@@ -122,6 +122,11 @@ def parser() -> argparse.ArgumentParser:
     new.add_argument("--symbol-name", help="select a symbol in a downloaded .kicad_sym")
     new.add_argument("--dry-run", action="store_true")
     new.add_argument(
+        "--no-submit",
+        action="store_true",
+        help="keep the new part local instead of immediately trying a draft PR",
+    )
+    new.add_argument(
         "--instance-field",
         action="append",
         default=[],
@@ -145,13 +150,30 @@ def parser() -> argparse.ArgumentParser:
         if action != "check":
             op.add_argument("--dry-run", action="store_true")
             op.add_argument("-m", "--message", help="custom snapshot commit message")
+            if action == "submit":
+                op.add_argument(
+                    "--draft",
+                    action="store_true",
+                    help="create a GitHub draft PR (existing PRs are left unchanged)",
+                )
     return cli
 
 
 def part_command(args):
     root = workspaces.select(args.directory, args.workspace)
     if args.action == "new":
-        return catalogue.new(root, args)
+        result = catalogue.new(root, args)
+        if not args.dry_run and not args.no_submit:
+            record = catalogue.resolve(list(catalogue.records(root)), result["part"])
+            try:
+                result["submission"] = review.submit(root, record, draft=True)
+            except (tools.HardwareError, OSError) as exc:
+                result["submission_error"] = str(exc)
+                result["next_step"] = (
+                    f"Complete the local draft, then run `hw part check {result['part']}` "
+                    f"and `hw part submit {result['part']} --draft`."
+                )
+        return result
     if args.action == "search":
         return catalogue.search(root, " ".join(args.query))
     if args.action == "compare":
@@ -174,6 +196,7 @@ def part_command(args):
                     dry_run=args.dry_run,
                     message=args.message,
                     share_only=args.action == "share",
+                    draft=getattr(args, "draft", False),
                 )
         except (tools.HardwareError, OSError) as exc:
             ok = False

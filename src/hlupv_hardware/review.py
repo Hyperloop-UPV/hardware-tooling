@@ -188,7 +188,7 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
             git(root, "worktree", "remove", "--force", str(candidate))
 
 
-def submit(root, record, *, dry_run=False, message=None, share_only=False):
+def submit(root, record, *, dry_run=False, message=None, share_only=False, draft=False):
     """No force pushes. Updating the same branch updates its existing pull request."""
     url = git(root, "remote", "get-url", "--push", "--all", "origin")
     if url.removesuffix(".git") not in (
@@ -218,7 +218,7 @@ def submit(root, record, *, dry_run=False, message=None, share_only=False):
             f"{record.get('datasheet') or record.get('purchase_spec')}\n\n"
             "Check the symbol, any land pattern, purchasing choices and provenance."
         )
-        url = run(
+        create_args = [
             "gh",
             "pr",
             "create",
@@ -227,8 +227,10 @@ def submit(root, record, *, dry_run=False, message=None, share_only=False):
             f"Add {catalogue.label(record)}",
             "--body",
             body,
-            cwd=root,
-        )
+        ]
+        if draft:
+            create_args.append("--draft")
+        url = run(*create_args, cwd=root)
         return {**item, "pr": url}
     except (HardwareError, ValueError) as exc:
         raise HardwareError(f"Pushed {head}; PR request failed. Retry submit. {exc}") from exc

@@ -276,11 +276,15 @@ hw part new resistor --template --package 0603 --dry-run
 hw part new capacitor --template --package 0603 --dry-run
 hw part new --template --symbol Device:Q_NPN_BCE --footprint Package_TO_SOT_SMD:SOT-23 \
   --instance-field "Collector current" --instance-field "Voltage rating" --dry-run
+hw part new resistor --template --package 0603 --no-submit
 hw part status
 ```
 
-Remove `--dry-run` to write a revision 1 draft. For ordinary chip resistors
-and ceramic capacitors, `new` imports `Device:R` or `Device:C`. It looks
+Remove `--dry-run` to write a revision 1 draft and automatically try to submit
+it as a GitHub draft PR. Use `--no-submit` to keep it local. If validation,
+authentication or publication prevents submission, the local draft remains and
+the command reports how to continue after completing it. For ordinary chip
+resistors and ceramic capacitors, `new` imports `Device:R` or `Device:C`. It looks
 first for one shared nominal footprint such as `R_0603_1608Metric`, then
 in KiCad's `Resistor_SMD` or `Capacitor_SMD` library. Package codes here
 are imperial. Hand-solder and specialized variants require explicit selection.
@@ -381,15 +385,17 @@ Avoid `git clean` in the submodule. Keep the referenced commits reachable.
 ```sh
 hw part share 7M3K
 hw part submit 7M3K 2H8X --dry-run
-hw part submit 7M3K 2H8X
+hw part submit 7M3K 2H8X --draft
 hw part submit 2H8X -m "Correct the reviewed pin mapping"
 ```
 
-Only `share` and `submit` push. Both publish the selected branch **and its
-history** to the public library. Review the snapshots first. `share` opens
-no PR; pushing to an already submitted branch also updates its PR.
+`share`, `submit`, and the automatic submit after `part new` can push. They
+publish the selected branch **and its history** to the public library. Review
+the snapshots first. `share` opens no PR; pushing to an already submitted
+branch also updates its PR.
 `submit` requires an authenticated GitHub CLI and opens or reuses an
-independent PR per part. `-m` applies when creating a new snapshot. The
+independent PR per part. `--draft` marks a newly created PR as a draft; an
+existing PR is left unchanged. `-m` applies when creating a new snapshot. The
 board continues to use the previous snapshot until you run `add` again.
 
 A hash alone cannot distribute an offline draft. Share the corresponding

@@ -139,6 +139,45 @@ class DraftWorkflow(unittest.TestCase):
     def hw(self, *args):
         return cli.execute(cli.parser().parse_args(["-C", str(self.board), *args]))
 
+    def test_part_new_automatically_attempts_draft_pr(self):
+        created = {"branch": "part/HLUPV-NEWTEST-r1", "pr": "https://example.invalid/pr/1"}
+        with patch.object(review, "submit", return_value=created) as submit:
+            result = self.hw(
+                "part",
+                "new",
+                "--manufacturer",
+                "Example",
+                "--mpn",
+                "NEW-TEST",
+                "--datasheet",
+                "https://example.invalid/new-test.pdf",
+                "--symbol",
+                "Device:R",
+                "--footprint",
+                "Test",
+            )
+        self.assertEqual(result["submission"], created)
+        submit.assert_called_once()
+        self.assertTrue(submit.call_args.kwargs["draft"])
+
+        with patch.object(review, "submit", side_effect=HardwareError("incomplete CAD")):
+            failed = self.hw(
+                "part",
+                "new",
+                "--manufacturer",
+                "Example",
+                "--mpn",
+                "NEW-TEST-2",
+                "--datasheet",
+                "https://example.invalid/new-test-2.pdf",
+                "--symbol",
+                "Device:R",
+                "--footprint",
+                "Test",
+            )
+        self.assertIn("incomplete CAD", failed["submission_error"])
+        self.assertTrue((self.author / failed["record"]).is_file())
+
     def test_saved_authoring_clone_drives_preview_and_sync(self):
         git(self.author, "remote", "add", "origin", library.REMOTE)
         file = self.author.parent / "config/workspace"
@@ -603,12 +642,13 @@ class DraftWorkflow(unittest.TestCase):
             head = args[args.index("--head") + 1]
             if args[2] == "list":
                 return json.dumps([{"url": prs[head]}] if head in prs else [])
+            self.assertIn("--draft", args)
             self.assertNotIn(head, prs)
             prs[head] = "https://example.invalid/" + head
             return prs[head]
 
         with patch.object(review, "git", local), patch.object(review, "run", gh):
-            self.assertTrue(self.hw("part", "submit", self.a, self.b)["ok"])
+            self.assertTrue(self.hw("part", "submit", self.a, self.b, "--draft")["ok"])
             self.assertEqual(len(prs), 2)
             first, second = list(prs)
             sha = git(self.remote, "rev-parse", second)
