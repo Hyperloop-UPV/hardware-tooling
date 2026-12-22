@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "HLUPV_Footprints")(type "KiCad")(uri "${KIPRJMOD}/ecad-library/footprints/HLUPV_Footprints.pretty")(options "")(descr "Hyperloop UPV shared footprints"))
+)

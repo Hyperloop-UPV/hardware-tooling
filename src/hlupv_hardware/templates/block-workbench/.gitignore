@@ -1,0 +1,22 @@
+# KiCad workspace state, caches and automatic backups
+*.kicad_prl
+*.lck
+~$*
+*.bak
+*-backups/
+.history/
+fp-info-cache
+*.kicad_sch-bak
+*.kicad_pcb-bak
+_autosave-*
+
+# Generated engineering reports and fabrication outputs
+/build/
+/dist/
+/design/plots/
+
+# Editor and operating system files
+.DS_Store
+Thumbs.db
+.venv/
+__pycache__/

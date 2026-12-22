@@ -500,8 +500,9 @@ class DraftWorkflow(unittest.TestCase):
         self.assertFalse(first["remaining"])
         footprint = self.author / first["footprint"]
         if footprint_before is None:
+            model_name = Path(first["models"][0]).name
             self.assertIn(
-                b"R_0603_1608Metric.3dshapes/R_0603_1608Metric.step",
+                f"{footprint.stem}.3dshapes/{model_name}".encode(),
                 footprint.read_bytes(),
             )
             self.assertTrue((self.author / first["models"][0]).is_file())
@@ -517,7 +518,11 @@ class DraftWorkflow(unittest.TestCase):
         self.assertIn("(rectangle (start -1 1) (end 1 -1))", symbol)
         self.assertIn("(pin passive line (at 0 2.54 270)", symbol)
         self.assertNotIn("FixtureDevice", symbol)
-        self.nominal.write_bytes(self.nominal.read_bytes() + b"\n")
+        self.nominal.write_bytes(
+            self.nominal.read_bytes().replace(
+                b'(pad "1" smd rect)', b'(pad "1" smd circle)'
+            )
+        )
         with self.assertRaisesRegex(HardwareError, "Different land pattern"):
             self.hw(*args, "--footprint", "Resistor_SMD:R_0603_1608Metric")
         self.nominal.unlink()

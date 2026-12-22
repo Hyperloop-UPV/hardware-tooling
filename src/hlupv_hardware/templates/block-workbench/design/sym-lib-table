@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "HLUPV_Parts")(type "KiCad")(uri "${KIPRJMOD}/ecad-library/symbols/HLUPV_Parts.kicad_symdir")(options "")(descr "Hyperloop UPV shared symbols"))
+)

@@ -1,0 +1,4 @@
+(version 1)
+
+# Add reviewed board-specific constraints here. Confirm fabrication limits
+# and stackup before routing. Net class routing defaults are not width limits.

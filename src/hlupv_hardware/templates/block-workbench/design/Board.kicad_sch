@@ -1,0 +1,11 @@
+(kicad_sch
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
+	(uuid "498e5f65-51ce-4030-8d48-26c52f1c1bb3")
+	(paper "A3")
+	(title_block (title "Architecture") (company "Hyperloop UPV"))
+	(lib_symbols)
+	(sheet_instances (path "/" (page "1")))
+	(embedded_fonts no)
+)

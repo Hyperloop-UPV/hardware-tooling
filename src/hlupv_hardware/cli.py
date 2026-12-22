@@ -6,7 +6,7 @@ import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from . import board, catalogue, checks, kicad_assets, library, review, tools, workspaces
+from . import block, board, catalogue, checks, kicad_assets, library, review, tools, workspaces
 
 
 def parser() -> argparse.ArgumentParser:
@@ -27,6 +27,13 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("path", nargs="?", type=Path, help="new directory or full clone to remember")
     setup.add_argument("--dry-run", action="store_true", help="preview without cloning or saving")
     commands.add_parser("check", help="run ERC, DRC and schematic–PCB parity on saved files")
+    blocks = commands.add_parser("block", help="develop reusable KiCad design blocks")
+    block_actions = blocks.add_subparsers(dest="action", required=True)
+    init_block = block_actions.add_parser(
+        "init", help="create a disposable block workbench with draft-part support"
+    )
+    init_block.add_argument("path", type=Path, help="new workbench directory")
+    init_block.add_argument("--dry-run", action="store_true")
     export = commands.add_parser("export", help="write KiCad PDFs, BOM and positions to build/")
     export.add_argument("--variant", help="named KiCad variant (default: base design)")
     commands.add_parser("package", help="preview bare-board Gerbers and all assembly variants")
@@ -285,6 +292,10 @@ def execute(args: argparse.Namespace) -> dict:
         if args.workspace and args.path:
             raise tools.HardwareError("Use either `hw setup PATH` or `hw --workspace PATH setup`.")
         return workspaces.setup(args.directory, args.path or args.workspace, dry_run=args.dry_run)
+    if args.command == "block":
+        return block.initialize(
+            args.directory, args.path, args.workspace, dry_run=args.dry_run
+        )
     if args.command in ("symbol", "footprint"):
         return kicad_assets.search(args.command + "s", " ".join(args.query))
     if args.command == "part":
