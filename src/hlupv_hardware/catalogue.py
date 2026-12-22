@@ -1,5 +1,6 @@
 """One authoring checkout; one stable ID per component."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -14,9 +15,16 @@ SYMBOLS = Path("symbols/HLUPV_Parts.kicad_symdir")
 FOOTPRINTS = Path("footprints/HLUPV_Footprints.pretty")
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 PART = re.compile(r"HLUPV-[A-Z0-9]+(?:-[A-Z0-9]+)*")
+CAD_PROVIDERS = {
+    "snapmagic": "SnapMagic",
+    "samacsys": "SamacSys / Component Search Engine",
+    "ultralibrarian": "Ultra Librarian",
+    "digikey": "DigiKey ECAD",
+    "mouser": "Mouser ECAD",
+}
 
 
-def paths(part_id, revision, footprint):
+def paths(part_id, revision, footprint, models=()):
     if (
         not PART.fullmatch(part_id)
         or len(part_id) > 64
@@ -34,7 +42,18 @@ def paths(part_id, revision, footprint):
         r"[A-Za-z0-9][A-Za-z0-9_+.-]{0,119}", footprint
     ):
         raise HardwareError(f"Invalid footprint name: {footprint!r}")
-    return (*assets, FOOTPRINTS / f"{footprint}.kicad_mod")
+    footprint_path = FOOTPRINTS / f"{footprint}.kicad_mod"
+    model_paths = []
+    for model in models:
+        if (
+            not isinstance(model, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}\.(?:step|stp|wrl)", model)
+        ):
+            raise HardwareError(f"Invalid 3D model filename: {model!r}")
+        model_paths.append(FOOTPRINTS / f"{footprint}.3dshapes" / model)
+    if len(set(model_paths)) != len(model_paths):
+        raise HardwareError("Duplicate 3D model filename.")
+    return (*assets, footprint_path, *model_paths)
 
 
 def safe_path(root, relative):
@@ -47,7 +66,12 @@ def safe_path(root, relative):
 def read_record(data, relative):
     try:
         record = json.loads(data)
-        expected = paths(record["part_id"], record["revision"], record["footprint"])[0]
+        expected = paths(
+            record["part_id"],
+            record["revision"],
+            record["footprint"],
+            record.get("models", []),
+        )[0]
         if expected != relative:
             raise HardwareError(f"Incorrect part path: {relative}")
         return record
@@ -141,6 +165,35 @@ def search(root, query):
 
 
 def new(root, args):
+    if not args.cad_download:
+        if args.cad_provider:
+            raise HardwareError("--cad-provider requires --cad-download.")
+        return _new(root, args)
+    if args.symbol or args.footprint:
+        raise HardwareError("--cad-download cannot be combined with --symbol or --footprint.")
+    if args.no_footprint:
+        raise HardwareError("--cad-download cannot be combined with --no-footprint.")
+    if not args.license:
+        raise HardwareError(
+            "Downloaded CAD bundles require --license. Provider terms vary by asset; "
+            "check the exact download's license before importing."
+        )
+    if args.cad_provider:
+        provider = CAD_PROVIDERS[args.cad_provider]
+        extra_source = (args.source or "").strip()
+        args.source = f"{provider}; {extra_source}" if extra_source else provider
+    elif not (args.source and args.source.strip()):
+        raise HardwareError("Downloaded CAD bundles require --source or --cad-provider.")
+    with kicad_assets.downloaded_bundle(args.cad_download) as bundle:
+        previous = args.symbol, args.footprint, args.source
+        args.symbol, args.footprint = str(bundle.symbol), str(bundle.footprint)
+        try:
+            return _new(root, args, bundle.models)
+        finally:
+            args.symbol, args.footprint, args.source = previous
+
+
+def _new(root, args, download_models=None):
     items = list(records(root))
     while True:
         identifier = "HLUPV-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
@@ -256,7 +309,28 @@ def new(root, args):
         fp_name, fp_data, fp_origin = kicad_assets.footprint(fp_ref, args)
     elif args.footprint_name:
         raise HardwareError("--footprint-name requires an imported footprint.")
-    record_path, symbol_path, *footprint_files = paths(identifier, 1, fp_name)
+    model_data = {}
+    if fp_name is not None:
+        model_source = fp_data
+        source_path = None
+        if model_source is None:
+            existing_path = safe_path(root, FOOTPRINTS / f"{fp_name}.kicad_mod")
+            if existing_path.is_file():
+                model_source = existing_path.read_bytes()
+                source_path = existing_path
+        if model_source is None:
+            raise HardwareError(f"Missing shared footprint file for {fp_name}.")
+        fp_data, model_data = kicad_assets.localize_footprint_models(
+            model_source,
+            args.footprint_name or fp_name,
+            root=root,
+            source_path=source_path,
+            downloaded=download_models,
+        )
+    model_names = sorted(model_data)
+    record_path, symbol_path, *footprint_files = paths(
+        identifier, 1, fp_name, model_names
+    )
     fp_path = footprint_files[0] if footprint_files else None
     existing = [p for p in items if p["footprint"] == fp_name]
     template_type = args.kind if args.kind != "other" else "component"
@@ -267,14 +341,19 @@ def new(root, args):
         for p in items
     ):
         raise HardwareError(f"Existing {template_type} template for {fp_name}.")
+    updates = set()
     if fp_path is not None:
         target = safe_path(root, fp_path)
         if target.exists() and fp_data is not None:
-            if target.read_bytes().replace(b"\r\n", b"\n") != fp_data:
+            target_data = target.read_bytes().replace(b"\r\n", b"\n")
+            if not kicad_assets.same_footprint(target_data, fp_data):
                 raise HardwareError(
                     f"Different land pattern already exists: {fp_name}. Review it before reuse."
                 )
-            fp_data = None
+            if target_data == fp_data:
+                fp_data = None
+            else:
+                updates.add(fp_path)
         if existing:
             fp_origin = existing[0]["provenance"]["footprint"]
             if not target.is_file():
@@ -304,6 +383,8 @@ def new(root, args):
             "symbol": manual,
         },
     }
+    if model_names:
+        record["models"] = model_names
     if args.template:
         record.update(
             record_type="template",
@@ -337,8 +418,25 @@ def new(root, args):
         )
     if fp_path is not None and fp_data is not None:
         files[fp_path] = fp_data
+    for model_name, data in model_data.items():
+        model_path = FOOTPRINTS / f"{fp_name}.3dshapes" / model_name
+        target = safe_path(root, model_path)
+        if target.exists():
+            if target.read_bytes() != data:
+                raise HardwareError(
+                    f"Different 3D model already exists: {model_path}. Review it before reuse."
+                )
+        else:
+            files[model_path] = data
+        model_provenance = (
+            f"3D model {model_name} SHA256:{hashlib.sha256(data).hexdigest()}"
+        )
+        if model_provenance not in record["provenance"]["footprint"]["source"]:
+            record["provenance"]["footprint"]["source"] += f"; {model_provenance}"
     files[record_path] = (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
     for path in files:
+        if path in updates:
+            continue
         if safe_path(root, path).exists():
             raise HardwareError(f"Already exists: {path}")
     missing = [
@@ -356,14 +454,22 @@ def new(root, args):
         missing.append("complete purchase_spec in the record")
     if not args.dry_run:
         created = []
+        replaced = []
         try:
             for path, content in files.items():
                 destination = root / path
                 destination.parent.mkdir(exist_ok=True, parents=True)
-                with destination.open("xb") as out:
+                if path in updates:
+                    replaced.append((destination, destination.read_bytes()))
+                    mode = "wb"
+                else:
                     created.append(destination)
+                    mode = "xb"
+                with destination.open(mode) as out:
                     out.write(content)
         except OSError:
+            for destination, content in reversed(replaced):
+                destination.write_bytes(content)
             for destination in reversed(created):
                 destination.unlink(missing_ok=True)
             raise
@@ -373,6 +479,9 @@ def new(root, args):
         "record": str(record_path),
         "symbol": str(symbol_path),
         "footprint": str(fp_path) if fp_path is not None else None,
+        "models": [
+            str(FOOTPRINTS / f"{fp_name}.3dshapes" / name) for name in model_names
+        ],
         "provenance": record["provenance"],
         "remaining": missing,
     }

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalogue, review, workspaces
+from . import catalogue, kicad_assets, review, workspaces
 from .tools import HardwareError, git
 
 LOCK = Path("design/drafts.json")
@@ -43,9 +43,9 @@ def managed(root):
         return {}
     data = json.loads(cache.read_bytes())
     allowed = {
-        "parts": ".json",
-        catalogue.SYMBOLS.as_posix(): ".kicad_sym",
-        catalogue.FOOTPRINTS.as_posix(): ".kicad_mod",
+        "parts": (".json",),
+        catalogue.SYMBOLS.as_posix(): (".kicad_sym",),
+        catalogue.FOOTPRINTS.as_posix(): (".kicad_mod", ".step", ".stp", ".wrl"),
     }
     if not isinstance(data, dict):
         raise HardwareError(f"Invalid managed file list: {cache}")
@@ -56,8 +56,8 @@ def managed(root):
             path.is_absolute()
             or ".." in path.parts
             or not any(
-                path.is_relative_to(folder) and path.suffix == ext
-                for folder, ext in allowed.items()
+                path.is_relative_to(folder) and path.suffix in extensions
+                for folder, extensions in allowed.items()
             )
         ):
             raise HardwareError(f"Unexpected managed path: {key}")
@@ -97,7 +97,9 @@ def materialize(source, rows, pending=None):
             record_path = Path("parts") / key / f"{revision}.json"
             data = review.blob(source, commit, record_path)
             record = catalogue.read_record(data, record_path)
-            paths = catalogue.paths(key, revision, record["footprint"])
+            paths = catalogue.paths(
+                key, revision, record["footprint"], record.get("models", [])
+            )
             assets = {record_path: data, **{p: review.blob(source, commit, p) for p in paths[1:]}}
         for path, content in assets.items():
             if files.setdefault(path, content) != content:
@@ -129,13 +131,22 @@ def apply(root, folder, files, rows, *, dry_run=False, change_lock=False):
     for path, data in files.items():
         target = catalogue.safe_path(folder, path)
         if path not in previous and target.exists():
-            if (
-                path.parent != catalogue.FOOTPRINTS
-                or target.read_bytes().replace(b"\r\n", b"\n") != data
-            ):
+            existing_data = target.read_bytes().replace(b"\r\n", b"\n")
+            model_path = (
+                path.parent.is_relative_to(catalogue.FOOTPRINTS)
+                and path.suffix in {".step", ".stp", ".wrl"}
+            )
+            matching_model = model_path and existing_data == data
+            matching_footprint = (
+                path.parent == catalogue.FOOTPRINTS
+                and path.suffix == ".kicad_mod"
+                and kicad_assets.same_footprint(existing_data, data)
+            )
+            if not (matching_model or matching_footprint):
                 raise HardwareError(f"Draft conflicts with existing library file: {path}")
-        else:
-            wanted[path] = data
+            if existing_data == data:
+                continue
+        wanted[path] = data
     if dry_run:
         return
     cache = cache_path(root)

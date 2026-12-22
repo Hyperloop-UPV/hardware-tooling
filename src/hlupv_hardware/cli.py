@@ -109,6 +109,14 @@ def parser() -> argparse.ArgumentParser:
         "license",
     ):
         new.add_argument("--" + option)
+    new.add_argument(
+        "--cad-provider",
+        choices=("snapmagic", "samacsys", "ultralibrarian", "digikey", "mouser"),
+        help=(
+            "source preset for --cad-download; the exact download license must still "
+            "be supplied with --license"
+        ),
+    )
     placement = new.add_mutually_exclusive_group()
     placement.add_argument("--footprint", help="shared name, Library:Name or path to .kicad_mod")
     placement.add_argument(
@@ -120,6 +128,11 @@ def parser() -> argparse.ArgumentParser:
         help="Library:Name or path to .kicad_sym (default for passives: Device:R or Device:C)",
     )
     new.add_argument("--symbol-name", help="select a symbol in a downloaded .kicad_sym")
+    new.add_argument(
+        "--cad-download",
+        type=Path,
+        help="import one-symbol/one-footprint ZIP or extracted provider download",
+    )
     new.add_argument("--dry-run", action="store_true")
     new.add_argument(
         "--no-submit",

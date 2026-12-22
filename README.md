@@ -317,6 +317,8 @@ otherwise free-form; choose names that describe the design requirement.
 | `--symbol Device:R_Small` | Use the selected installed symbol. |
 | `--symbol ./vendor.kicad_sym --symbol-name Example` | Select a downloaded symbol. Omit the name only for a single-symbol file. |
 | `--footprint ./vendor.kicad_mod --footprint-name Example` | Import a downloaded footprint. The optional new name changes the library identifier only. |
+| `--cad-download ./provider.zip` | Import one native KiCad symbol library and one footprint from a provider ZIP or extracted folder, plus matching referenced 3D models. |
+| `--cad-provider snapmagic` | Use a known provider name as the provenance source for `--cad-download`. Also available: `samacsys`, `ultralibrarian`, `digikey`, and `mouser`. |
 | `--no-footprint` | Author a schematic-only physical part, such as a replaceable fuse. The imported symbol has a blank footprint and **Exclude from board** enabled. |
 
 ```sh
@@ -331,10 +333,37 @@ digest of the upstream file. Use file paths for third-party or modified
 libraries. Review redistribution rights before publishing. Input file paths
 are relative to the shell's working directory.
 
+For a provider download, `--cad-download` accepts ZIP archives or extracted
+folders containing exactly one `.kicad_sym` and one `.kicad_mod`. Use
+`--symbol-name` when the symbol library contains multiple symbols, and
+`--footprint-name` to choose the shared footprint name. The importer copies
+only 3D files referenced by the footprint (`.step`, `.stp` or `.wrl`) into its
+`.3dshapes` directory and rewrites those references to the shared library.
+Ambiguous symbol/footprint files or missing referenced models are errors, not
+guesses. Provider PDFs and unrelated files are ignored.
+Every imported footprint must resolve to at least one 3D model. Models
+referenced through KiCad's `KICAD*_3DMODEL_DIR` are copied automatically from
+the installed KiCad model library; provider bundles can supply their own
+models. A missing model is an error. `--no-footprint` remains exempt.
+
+`--cad-provider` is a source-label preset, not a license preset: terms can vary
+between a provider, a component, and individual CAD assets. Always inspect the
+download's applicable license and pass its exact terms with `--license`.
+Optionally add a source detail such as a product URL with `--source`; it is
+appended to the provider label.
+
+```sh
+hw part new --manufacturer Example --mpn TEST-123 \
+  --datasheet https://example.invalid/test \
+  --cad-download ./provider-download.zip --cad-provider snapmagic \
+  --symbol-name TestSymbol --footprint-name TestPackage \
+  --license "exact license terms shown for this download" --dry-run
+```
+
 Each import keeps one standalone symbol with its original graphics and
 pin layout. The tool resolves inherited properties within the source library,
 renames units and sets catalogue fields. Unsupported inheritance needs a
-standalone export. Footprints are shared; model files are never copied.
+standalone export. Footprints and referenced 3D models are shared.
 Review model paths, orientation, pins and pads against the package drawing.
 `other` (default) accepts `--spec` for a custom purchasing specification.
 Omit `--symbol` on `other` for manual symbol authoring. Complete any missing
@@ -372,8 +401,10 @@ hw library sync
 
 `add` validates each part against `main` in a temporary worktree, then
 creates or reuses a local commit on `part/<ID>-r<revision>` in the authoring
-clone. Only the record, symbol and any referenced footprint enter the snapshot.
-Shared footprints must be identical. Run `add` again to adopt a correction.
+clone. The record, symbol, footprint and declared 3D model assets enter the
+snapshot. Shared footprints must have matching pad geometry; model-path
+rewrites are allowed, but conflicting model files are rejected. Run `add`
+again to adopt a correction.
 `remove` changes the dependency list only; remove any placements in KiCad.
 
 The board stores only IDs, revisions and full commits in `design/drafts.json`.

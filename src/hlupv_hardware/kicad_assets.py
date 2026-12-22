@@ -1,8 +1,13 @@
 """Select native KiCad assets offline. Keep the upstream drawing and pin data intact."""
 
 import hashlib
+import os
 import re
+import zipfile
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 import sexpdata
 
@@ -90,6 +95,212 @@ def _installed_symbols(folder):
             _, names = _symbols(data.decode("utf-8-sig").strip())
         for name in names:
             yield f"{path.stem}:{name}"
+
+
+@contextmanager
+def downloaded_bundle(source):
+    """Read one KiCad symbol, one footprint, and any referenced 3D files from a ZIP/folder."""
+    root = Path(source).expanduser()
+    if not root.exists():
+        raise HardwareError(f"Missing CAD download: {root}")
+    symbols = []
+    footprints = []
+    models = {}
+    if root.is_dir():
+        for path in root.rglob("*"):
+            if not path.is_file() or path.is_symlink():
+                continue
+            suffix = path.suffix.casefold()
+            if suffix == ".kicad_sym":
+                symbols.append((path.name, path.read_bytes()))
+            elif suffix == ".kicad_mod":
+                footprints.append((path.name, path.read_bytes()))
+            elif suffix in {".step", ".stp", ".wrl"}:
+                _add_download_model(models, path.name, path.read_bytes())
+    elif zipfile.is_zipfile(root):
+        try:
+            with zipfile.ZipFile(root) as archive:
+                total = 0
+                for member in archive.infolist():
+                    if member.is_dir():
+                        continue
+                    suffix = Path(member.filename.replace("\\", "/")).suffix.casefold()
+                    if suffix not in {".kicad_sym", ".kicad_mod", ".step", ".stp", ".wrl"}:
+                        continue
+                    total += member.file_size
+                    if member.file_size > 128 * 1024 * 1024 or total > 256 * 1024 * 1024:
+                        raise HardwareError("CAD download exceeds the safe import size limit.")
+                    data = archive.read(member)
+                    name = Path(member.filename.replace("\\", "/")).name
+                    if suffix == ".kicad_sym":
+                        symbols.append((name, data))
+                    elif suffix == ".kicad_mod":
+                        footprints.append((name, data))
+                    else:
+                        _add_download_model(models, name, data)
+        except (OSError, zipfile.BadZipFile, RuntimeError) as exc:
+            raise HardwareError(f"Cannot read CAD download archive {root}: {exc}") from exc
+    else:
+        raise HardwareError("CAD download must be a ZIP archive or an extracted directory.")
+    if len(symbols) != 1 or len(footprints) != 1:
+        raise HardwareError(
+            "CAD download must contain exactly one .kicad_sym library and one .kicad_mod "
+            f"footprint (found {len(symbols)} and {len(footprints)}). "
+            "Select or separate the desired assets first."
+        )
+    with TemporaryDirectory(prefix="hw-cad-") as directory:
+        symbol = Path(directory) / "download.kicad_sym"
+        footprint = Path(directory) / "download.kicad_mod"
+        symbol.write_bytes(symbols[0][1])
+        footprint.write_bytes(footprints[0][1])
+        yield SimpleNamespace(symbol=symbol, footprint=footprint, models=models)
+
+
+def _add_download_model(models, name, data):
+    suffix = Path(name).suffix.casefold()
+    stem = Path(name).stem
+    if suffix not in {".step", ".stp", ".wrl"} or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}", stem
+    ):
+        raise HardwareError(f"Unsupported 3D model filename in download: {name!r}")
+    name = stem + suffix
+    key = name.casefold()
+    previous = models.get(key)
+    if previous and previous[1] != data:
+        raise HardwareError(f"CAD download contains conflicting 3D models named {name}.")
+    models[key] = (name, data)
+
+
+def bind_downloaded_models(data, footprint_name, model_sources):
+    """Copy only models referenced by the footprint and point it into the shared library."""
+    try:
+        node = sexpdata.loads(data.decode("utf-8-sig"), nil=None, true=None, false=None)
+    except Exception as exc:
+        raise HardwareError(f"Invalid KiCad footprint while importing 3D models: {exc}") from exc
+    if not isinstance(node, list) or not node or node[0] != sexpdata.Symbol("footprint"):
+        raise HardwareError("Expected a native .kicad_mod footprint.")
+    model_forms = [
+        item for item in node[2:]
+        if isinstance(item, list) and item and item[0] == sexpdata.Symbol("model")
+    ]
+    copied = {}
+    target_dir = f"${{KIPRJMOD}}/ecad-library/footprints/HLUPV_Footprints.pretty/{footprint_name}.3dshapes"
+    for form in model_forms:
+        if len(form) < 2 or not isinstance(form[1], str):
+            raise HardwareError("Malformed 3D model reference in downloaded footprint.")
+        name = form[1].replace("\\", "/").rsplit("/", 1)[-1]
+        model = model_sources.get(name.casefold())
+        if not model:
+            if re.match(r"^\$\{KICAD[0-9A-Z_]*3DMODEL_DIR\}/", form[1]):
+                continue
+            raise HardwareError(
+                f"Downloaded footprint references {name}, but the CAD bundle has no matching model."
+            )
+        filename, model_data = model
+        form[1] = f"{target_dir}/{filename}"
+        copied[filename] = model_data
+    return (
+        sexpdata.dumps(node).replace("\r\n", "\n").encode(),
+        copied,
+    )
+
+
+def localize_footprint_models(data, footprint_name, *, root, source_path=None, downloaded=None):
+    """Resolve every footprint model and rewrite it to a tracked library-local path."""
+    try:
+        node = sexpdata.loads(data.decode("utf-8-sig"), nil=None, true=None, false=None)
+    except Exception as exc:
+        raise HardwareError(f"Invalid KiCad footprint while importing 3D models: {exc}") from exc
+    if not isinstance(node, list) or not node or node[0] != sexpdata.Symbol("footprint"):
+        raise HardwareError("Expected a native .kicad_mod footprint.")
+    model_forms = [
+        item for item in node[2:]
+        if isinstance(item, list) and item and item[0] == sexpdata.Symbol("model")
+    ]
+    if not model_forms:
+        raise HardwareError(
+            "Footprint-backed parts and templates require at least one 3D model. "
+            "Choose a footprint with a model or import one with --cad-download."
+        )
+    downloaded = downloaded or {}
+    copied = {}
+    text = data.decode("utf-8-sig")
+    target_dir = (
+        "${KIPRJMOD}/ecad-library/footprints/HLUPV_Footprints.pretty/"
+        f"{footprint_name}.3dshapes"
+    )
+    for form in model_forms:
+        if len(form) < 2 or not isinstance(form[1], str):
+            raise HardwareError("Malformed 3D model reference in footprint.")
+        original_reference = form[1]
+        reference = original_reference.replace("\\", "/")
+        filename = reference.rsplit("/", 1)[-1]
+        model = downloaded.get(filename.casefold())
+        model_data = model[1] if model else None
+        if model_data is None and reference.startswith("${KIPRJMOD}/ecad-library/"):
+            relative = reference.removeprefix("${KIPRJMOD}/ecad-library/")
+            candidate = root / relative
+            if candidate.is_file():
+                model_data = candidate.read_bytes()
+        if model_data is None:
+            match = re.match(r"^\$\{([A-Z0-9_]*3DMODEL_DIR)\}/(.+)$", reference)
+            if match:
+                variable, relative = match.groups()
+                base = os.environ.get(variable)
+                if not base:
+                    from .tools import asset_dir
+
+                    base = str(asset_dir("3dmodels"))
+                candidate = Path(base) / relative
+                if candidate.is_file():
+                    model_data = candidate.read_bytes()
+        if model_data is None and source_path is not None and not reference.startswith("${"):
+            candidate = source_path.parent / reference
+            if candidate.is_file():
+                model_data = candidate.read_bytes()
+        if model_data is None:
+            raise HardwareError(
+                f"Footprint references 3D model {filename}, but its file was not found. "
+                "Include the model in the provider download or fix its model path."
+            )
+        suffix = Path(filename).suffix.casefold()
+        stem = Path(filename).stem
+        if suffix not in {".step", ".stp", ".wrl"} or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,126}", stem
+        ):
+            raise HardwareError(f"Unsupported 3D model filename: {filename!r}")
+        filename = stem + suffix
+        localized_reference = f"{target_dir}/{filename}"
+        old_literal = sexpdata.dumps(original_reference)
+        new_literal = sexpdata.dumps(localized_reference)
+        if old_literal not in text:
+            raise HardwareError(f"Cannot safely rewrite 3D model reference {filename}.")
+        text = text.replace(old_literal, new_literal, 1)
+        previous = copied.get(filename)
+        if previous is not None and previous != model_data:
+            raise HardwareError(f"Conflicting 3D model data for {filename}.")
+        copied[filename] = model_data
+    return text.replace("\r\n", "\n").encode(), copied
+
+
+def same_footprint(left, right):
+    """Compare footprint data while ignoring model directory differences."""
+    try:
+        nodes = [
+            sexpdata.loads(data.decode("utf-8-sig"), nil=None, true=None, false=None)
+            for data in (left, right)
+        ]
+    except Exception:
+        return False
+    for node in nodes:
+        if not isinstance(node, list) or not node or node[0] != sexpdata.Symbol("footprint"):
+            return False
+        for item in node[2:]:
+            if isinstance(item, list) and item and item[0] == sexpdata.Symbol("model"):
+                if len(item) < 2 or not isinstance(item[1], str):
+                    return False
+                item[1] = item[1].replace("\\", "/").rsplit("/", 1)[-1]
+    return sexpdata.dumps(nodes[0]) == sexpdata.dumps(nodes[1])
 
 
 def _read(kind, ref, source, license_text):

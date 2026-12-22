@@ -10,13 +10,13 @@ from urllib.parse import urlsplit
 
 import sexpdata
 
-from . import catalogue
+from . import catalogue, kicad_assets
 from .passives import Passive
 from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "6e58a7011a0f8b6ca130aada9f5d21718da33eb6"
+VERIFIER = "49fc0aa446ae91efa9ed2d5d09d2650a889aab71"
 
 
 def is_canonical_remote(url):
@@ -111,7 +111,12 @@ def status(root):
     drafts = {}
     incomplete = {}
     for record in catalogue.records(root, incomplete=incomplete):
-        paths = catalogue.paths(record["part_id"], record["revision"], record["footprint"])
+        paths = catalogue.paths(
+            record["part_id"],
+            record["revision"],
+            record["footprint"],
+            record.get("models", []),
+        )
         if paths[0].as_posix() in baseline:
             continue
         head = branch(record)
@@ -126,7 +131,12 @@ def status(root):
 
 def assets(root, record):
     result = {}
-    paths = catalogue.paths(record["part_id"], record["revision"], record["footprint"])
+    paths = catalogue.paths(
+        record["part_id"],
+        record["revision"],
+        record["footprint"],
+        record.get("models", []),
+    )
     for path in paths:
         src = catalogue.safe_path(root, path)
         if not src.is_file():
@@ -169,7 +179,12 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
         # branch against its own record, so the former footprint can be dropped.
         record_path = next(iter(files))
         old = catalogue.read_record(blob(root, previous, record_path), record_path)
-        allowed = catalogue.paths(old["part_id"], old["revision"], old["footprint"])
+        allowed = catalogue.paths(
+            old["part_id"],
+            old["revision"],
+            old["footprint"],
+            old.get("models", []),
+        )
         changed = git(
             root, "diff", "--name-only", "--no-renames", f"{base}...{previous}"
         ).splitlines()
@@ -184,13 +199,23 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
             for path, data in files.items():
                 dst = catalogue.safe_path(candidate, path)
                 if dst.exists():
-                    if (
-                        path.parent != catalogue.FOOTPRINTS
-                        or dst.read_bytes().replace(b"\r\n", b"\n") != data
-                    ):
+                    existing_data = dst.read_bytes().replace(b"\r\n", b"\n")
+                    model_path = (
+                        path.parent.is_relative_to(catalogue.FOOTPRINTS)
+                        and path.suffix in {".step", ".stp", ".wrl"}
+                    )
+                    matching_model = model_path and existing_data == data
+                    matching_footprint = (
+                        path.parent == catalogue.FOOTPRINTS
+                        and path.suffix == ".kicad_mod"
+                        and kicad_assets.same_footprint(existing_data, data)
+                    )
+                    if not (matching_model or matching_footprint):
                         raise HardwareError(
                             f"{path} already exists on main. Use a new revision or filename."
                         )
+                    if matching_footprint:
+                        dst.write_bytes(data)
                     continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(data)

@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+import zipfile
 from contextlib import nullcontext
 from decimal import Decimal
 from pathlib import Path
@@ -129,10 +130,22 @@ class DraftWorkflow(unittest.TestCase):
         self.nominal.with_name("R_0603_1608Metric_HandSolder.kicad_mod").write_text(
             '(footprint "R_0603_1608Metric_HandSolder")'
         )
-        (self.installed / "3dmodels/Fixture.3dshapes").mkdir()
+        model_folder = self.installed / "3dmodels/Fixture.3dshapes"
+        model_folder.mkdir()
+        (model_folder / "Test.step").write_bytes(b"synthetic installed STEP model")
+        for folder, filename in (
+            ("Resistor_SMD.3dshapes", "R_0603_1608Metric.step"),
+            ("Capacitor_SMD.3dshapes", "C_0603_1608Metric.step"),
+        ):
+            target = self.installed / "3dmodels" / folder / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(f"synthetic {filename}".encode())
         self.fp = self.author / catalogue.FOOTPRINTS / "Test.kicad_mod"
         self.fp.parent.mkdir(parents=True, exist_ok=True)
-        self.fp.write_bytes(b'(footprint "Test" (pad "1" smd rect) (pad "2" smd rect))\n')
+        self.fp.write_bytes(
+            b'(footprint "Test" (pad "1" smd rect) (pad "2" smd rect) '
+            b'(model "${KICAD10_3DMODEL_DIR}/Fixture.3dshapes/Test.step"))\n'
+        )
         self.a = self.resistor("10")
         self.b = self.resistor("1")
 
@@ -188,7 +201,7 @@ class DraftWorkflow(unittest.TestCase):
         ):
             self.hw("setup", str(self.author))
             self.hw("library", "add", self.a)
-            self.assertEqual(self.hw("library", "sync")["files"], 3)
+            self.assertEqual(self.hw("library", "sync")["files"], 4)
             with self.assertRaisesRegex(HardwareError, "separate"):
                 self.hw("setup", str(self.sub))
             self.assertEqual(workspaces.saved(), self.author)
@@ -389,6 +402,60 @@ class DraftWorkflow(unittest.TestCase):
                 "Rating",
             )
 
+    def test_import_provider_download_bundle_with_3d_model(self):
+        archive = self.author.parent / "snapmagic-download.zip"
+        with zipfile.ZipFile(archive, "w") as bundle:
+            bundle.writestr("KiCad/Example.kicad_sym", self.device.read_bytes())
+            bundle.writestr(
+                "KiCad/Example.pretty/Example.kicad_mod", self.nominal.read_bytes()
+            )
+            bundle.writestr("KiCad/3D/Test.step", b"synthetic STEP data")
+
+        result = self.hw(
+            "part",
+            "new",
+            "other",
+            "--manufacturer",
+            "Example",
+            "--mpn",
+            "CAD-BUNDLE-1",
+            "--datasheet",
+            "https://example.invalid/cad-bundle-1.pdf",
+            "--cad-download",
+            str(archive),
+            "--symbol-name",
+            "R",
+            "--footprint-name",
+            "CAD_Bundle_0603",
+            "--cad-provider",
+            "snapmagic",
+            "--license",
+            "Example asset-specific license terms",
+            "--no-submit",
+        )
+        record = json.loads((self.author / result["record"]).read_text())
+        self.assertEqual(record["models"], ["Test.step"])
+        self.assertIn("SnapMagic", record["provenance"]["symbol"]["source"])
+        self.assertEqual(
+            record["provenance"]["symbol"]["license"],
+            "Example asset-specific license terms",
+        )
+        self.assertEqual(len(result["models"]), 1)
+        footprint = (self.author / result["footprint"]).read_text()
+        self.assertIn(
+            "${KIPRJMOD}/ecad-library/footprints/HLUPV_Footprints.pretty/"
+            "CAD_Bundle_0603.3dshapes/Test.step",
+            footprint,
+        )
+        self.assertEqual(
+            (self.author / result["models"][0]).read_bytes(), b"synthetic STEP data"
+        )
+        self.assertTrue(self.hw("part", "check", result["part"])["ok"])
+
+    def test_cad_provider_requires_download_and_explicit_license(self):
+        with self.assertRaisesRegex(HardwareError, "--cad-download"):
+            self.hw("part", "new", "--cad-provider", "snapmagic")
+
     def test_discover_and_search(self):
         for kind in tools.ASSET_DIRS:
             self.assertEqual(tools.asset_dir(kind), self.installed / kind)
@@ -433,9 +500,16 @@ class DraftWorkflow(unittest.TestCase):
         self.assertFalse(first["remaining"])
         footprint = self.author / first["footprint"]
         if footprint_before is None:
-            self.assertEqual(footprint.read_bytes(), self.nominal.read_bytes())
+            self.assertIn(
+                b"R_0603_1608Metric.3dshapes/R_0603_1608Metric.step",
+                footprint.read_bytes(),
+            )
+            self.assertTrue((self.author / first["models"][0]).is_file())
         else:
-            self.assertEqual(footprint.read_bytes(), footprint_before)
+            self.assertIn(
+                b"R_0603_1608Metric.3dshapes/R_0603_1608Metric.step",
+                footprint.read_bytes(),
+            )
         self.assertIn("Resistor_SMD:R_0603_1608Metric", first["provenance"]["footprint"]["source"])
         self.assertIn("Device:R", first["provenance"]["symbol"]["source"])
         self.assertIn("CC-BY-SA", first["provenance"]["symbol"]["license"])
@@ -450,7 +524,7 @@ class DraftWorkflow(unittest.TestCase):
         second = self.hw(*args, "--value", "2k2")
         self.assertEqual(second["footprint"], first["footprint"])
         self.assertEqual(second["provenance"]["footprint"], first["provenance"]["footprint"])
-        self.assertEqual(self.hw("library", "add", first["part"], second["part"])["files"], 5)
+        self.assertEqual(self.hw("library", "add", first["part"], second["part"])["files"], 6)
 
     def test_downloaded_files_and_inheritance(self):
         args = (
@@ -479,11 +553,11 @@ class DraftWorkflow(unittest.TestCase):
         final_args = list(args)
         final_args[final_args.index("--footprint-name") + 1] = "Renamed"
         result = self.hw(*final_args, "--symbol-name", "Derived")
-        self.assertEqual(
-            (self.author / result["footprint"]).read_bytes(),
-            self.nominal.read_bytes().replace(
-                b'footprint "R_0603_1608Metric"', b'footprint "Renamed"'
-            ),
+        imported_footprint = (self.author / result["footprint"]).read_text()
+        self.assertIn('(footprint "Renamed"', imported_footprint)
+        self.assertIn(
+            "Renamed.3dshapes/Test.step",
+            imported_footprint,
         )
         symbol = (self.author / result["symbol"]).read_text()
         self.assertNotIn("(extends", symbol)
@@ -549,7 +623,7 @@ class DraftWorkflow(unittest.TestCase):
         self.hw("library", "add", self.a, "--dry-run")
         self.assertFalse(self.lock.exists())
         self.assertFalse(git(self.author, "branch", "--list", "part/*"))
-        self.assertEqual(self.hw("library", "add", self.a, self.b)["files"], 5)
+        self.assertEqual(self.hw("library", "add", self.a, self.b)["files"], 6)
         self.assertEqual(staged, git(self.author, "write-tree"))
         self.assertEqual(git(self.sub, "rev-parse", "HEAD"), self.pin)
         original = self.lock.read_bytes()
@@ -557,7 +631,7 @@ class DraftWorkflow(unittest.TestCase):
         for row in drafts.dependencies(self.board):
             self.assertEqual(
                 len(git(self.author, "diff", "--name-only", self.pin, row["commit"]).splitlines()),
-                3,
+                4,
             )
         self.hw("library", "add", self.a)
         self.assertEqual(self.lock.read_bytes(), original)
@@ -566,7 +640,7 @@ class DraftWorkflow(unittest.TestCase):
         self.hw("library", "sync")
         self.assertEqual(drafts.check_edits(self.board, self.sub), contents)
         self.hw("library", "remove", self.a)
-        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 3)
+        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 4)
         self.hw("library", "remove", self.b)
         self.assertFalse(self.lock.exists())
         self.assertFalse(git(self.board, "status", "--short"))
@@ -592,23 +666,35 @@ class DraftWorkflow(unittest.TestCase):
             self.lock.write_text(json.dumps([dict(row, commit=commit)]))
             with self.assertRaises(HardwareError):
                 self.hw("library", "sync")
-            self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 3)
+            self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 4)
 
     def test_change_land_pattern_without_changing_other_snapshots(self):
         self.hw("library", "add", self.a, self.b)
         previous = {catalogue.label(r): r["commit"] for r in drafts.dependencies(self.board)}
         record = self.author / "parts" / self.a.split("@")[0] / "1.json"
         symbol = self.author / catalogue.SYMBOLS / (self.a.split("@")[0] + "_R1.kicad_sym")
-        for path in (record, symbol):
-            path.write_bytes(path.read_bytes().replace(b'Test"', b'Revised"'))
+        data = json.loads(record.read_text())
+        data["footprint"] = "Revised"
+        record.write_text(json.dumps(data))
+        symbol.write_bytes(symbol.read_bytes().replace(b'Test"', b'Revised"'))
         self.fp.with_name("Revised.kicad_mod").write_bytes(
-            self.fp.read_bytes().replace(b'Test"', b'Revised"')
+            self.fp.read_bytes()
+            .replace(b'Test"', b'Revised"')
+            .replace(
+                b"Test.3dshapes/Test.step",
+                b"Revised.3dshapes/Test.step",
+            )
+        )
+        revised_models = self.author / catalogue.FOOTPRINTS / "Revised.3dshapes"
+        revised_models.mkdir()
+        (revised_models / "Test.step").write_bytes(
+            (self.author / catalogue.FOOTPRINTS / "Test.3dshapes/Test.step").read_bytes()
         )
         self.hw("library", "add", self.a)
         current = {catalogue.label(r): r["commit"] for r in drafts.dependencies(self.board)}
         self.assertEqual(current[self.b], previous[self.b])
         self.assertEqual(git(self.author, "rev-parse", current[self.a] + "^"), previous[self.a])
-        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 6)
+        self.assertEqual(len(drafts.check_edits(self.board, self.sub)), 8)
         self.assertNotIn(
             "Test.kicad_mod", git(self.author, "diff", "--name-only", self.pin, current[self.a])
         )
