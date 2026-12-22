@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 import sexpdata
 
@@ -16,6 +17,36 @@ from .tools import HardwareError, git, run
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
 VERIFIER = "6e58a7011a0f8b6ca130aada9f5d21718da33eb6"
+
+
+def is_canonical_remote(url):
+    """Accept the canonical GitHub repository over HTTPS or common SSH URL forms."""
+    if url.startswith("git@"):
+        host, separator, path = url[4:].partition(":")
+        if not separator or host.casefold() != "github.com":
+            return False
+    else:
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme == "https":
+                if parsed.hostname != "github.com" or parsed.username or parsed.password:
+                    return False
+            elif parsed.scheme == "ssh":
+                if (
+                    parsed.hostname != "github.com"
+                    or parsed.username != "git"
+                    or parsed.port not in (None, 22)
+                    or parsed.password
+                ):
+                    return False
+            else:
+                return False
+            if parsed.query or parsed.fragment:
+                return False
+            path = parsed.path
+        except ValueError:
+            return False
+    return path.strip("/").removesuffix(".git").casefold() == REPOSITORY.casefold()
 
 
 def blob(root, commit, path):
@@ -191,10 +222,7 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
 def submit(root, record, *, dry_run=False, message=None, share_only=False, draft=False):
     """No force pushes. Updating the same branch updates its existing pull request."""
     url = git(root, "remote", "get-url", "--push", "--all", "origin")
-    if url.removesuffix(".git") not in (
-        f"https://github.com/{REPOSITORY}",
-        f"git@github.com:{REPOSITORY}",
-    ):
+    if not is_canonical_remote(url):
         raise HardwareError(f"Expected the canonical {REPOSITORY} push remote.")
     if not share_only and not dry_run:
         run("gh", "auth", "status", "--hostname", "github.com", cwd=root)

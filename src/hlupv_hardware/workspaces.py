@@ -79,8 +79,8 @@ def _validate(root: Path) -> None:
         raise HardwareError(
             f"Expected a separate ecad-library clone at {root}. Choose another path."
         )
-    origin = git(root, "config", "--default", "", "--get", "remote.origin.url").removesuffix(".git")
-    if origin not in (REMOTE.removesuffix(".git"), f"git@github.com:{review.REPOSITORY}"):
+    origin = git(root, "config", "--default", "", "--get", "remote.origin.url")
+    if not review.is_canonical_remote(origin):
         raise HardwareError(f"Expected {review.REPOSITORY} as origin. Choose another clone.")
     if git(root, "rev-parse", "--is-shallow-repository") != "false":
         raise HardwareError("Use a full clone. Run `git fetch --unshallow origin` in the library.")

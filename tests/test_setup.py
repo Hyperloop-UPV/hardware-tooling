@@ -13,6 +13,23 @@ from hlupv_hardware.tools import HardwareError, git
 
 
 class SetupTest(unittest.TestCase):
+    def test_canonical_authoring_remote_accepts_https_and_ssh_forms(self):
+        for remote in (
+            "https://github.com/Hyperloop-UPV/ecad-library.git",
+            "git@github.com:Hyperloop-UPV/ecad-library.git",
+            "ssh://git@github.com/Hyperloop-UPV/ecad-library.git",
+            "ssh://git@github.com:22/Hyperloop-UPV/ecad-library",
+        ):
+            with self.subTest(remote=remote):
+                self.assertTrue(review.is_canonical_remote(remote))
+        for remote in (
+            "ssh://git@gitlab.com/Hyperloop-UPV/ecad-library.git",
+            "git@github.com:someone-else/ecad-library.git",
+            "ssh://git@github.com:99999/Hyperloop-UPV/ecad-library.git",
+        ):
+            with self.subTest(remote=remote):
+                self.assertFalse(review.is_canonical_remote(remote))
+
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / "User Zoë"
         self.home.mkdir()

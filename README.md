@@ -88,9 +88,10 @@ git config --global user.email "your-address@example.invalid"
 Public clones and local checks work without GitHub sign-in. Private boards
 and pushes need Git access. To submit component PRs or verify a release,
 install [GitHub CLI](https://cli.github.com/) and run `gh auth login --web`,
-then `gh auth status`. For HTTPS pushes, `gh auth setup-git` lets Git use
-that account. Keep existing SSH setups if preferred. Repository permissions
-are managed separately by the team.
+then `gh auth status`. Git pushes use the authoring clone's `origin`, which may
+use HTTPS, `git@github.com:...`, or `ssh://git@github.com/...`; keep an existing
+SSH key/agent setup if preferred. GitHub CLI authentication is still needed to
+open PRs. Repository permissions are managed separately by the team.
 
 ### Installation diagnostics
 
