@@ -149,6 +149,35 @@ class Drawings(unittest.TestCase):
         with positions.open(newline="", encoding="utf-8") as stream:
             self.assertEqual([row["Ref"] for row in csv.DictReader(stream)], ["J1"])
 
+    def test_typed_requirement_bom_normalizes_quantities_and_boolean_values(self):
+        quantity = exports._normalized_requirement(
+            "Current limit",
+            "250mA",
+            None,
+            {
+                "type": "quantity",
+                "unit": "A",
+                "comparison": "max",
+            },
+        )
+        self.assertEqual(
+            quantity,
+            {
+                "raw": "250mA",
+                "type": "quantity",
+                "comparison": "max",
+                "unit": "A",
+                "value": "0.25",
+            },
+        )
+        boolean = exports._normalized_requirement(
+            "Isolated",
+            "true",
+            None,
+            {"type": "bool", "comparison": "exact"},
+        )
+        self.assertEqual(boolean["value"], True)
+
     def test_requirements_bom_keeps_per_reference_custom_requirements(self):
         project = self.root / "design/Demo.kicad_pro"
         schematic = project.with_suffix(".kicad_sch")
@@ -198,6 +227,13 @@ class Drawings(unittest.TestCase):
                 ("HLUPV-RESISTOR", "1"): {
                     "record_type": "template",
                     "template_type": "resistor",
+                    "instance_fields": [
+                        {
+                            "name": "TempCo",
+                            "type": "text",
+                            "required": True,
+                        }
+                    ],
                 }
             },
             provisional={("HLUPV-RESISTOR", "1")},
@@ -211,9 +247,9 @@ class Drawings(unittest.TestCase):
         self.assertEqual(
             [item["requirements"]["TempCo"] for item in result["components"]],
             [
-                {"raw": "30ppm/K", "comparison": "exact"},
-                {"raw": "30ppm/K", "comparison": "exact"},
-                {"raw": "100ppm/K", "comparison": "exact"},
+                {"raw": "30ppm/K", "type": "text", "comparison": "exact", "value": "30ppm/K"},
+                {"raw": "30ppm/K", "type": "text", "comparison": "exact", "value": "30ppm/K"},
+                {"raw": "100ppm/K", "type": "text", "comparison": "exact", "value": "100ppm/K"},
             ],
         )
         self.assertTrue(all(item["record_type"] == "template" for item in result["components"]))
@@ -232,7 +268,7 @@ class Drawings(unittest.TestCase):
         )
         self.assertEqual(
             result["components"][0]["requirements"]["TempCo"],
-            {"raw": "30ppm/K", "comparison": "exact"},
+            {"raw": "30ppm/K", "type": "text", "comparison": "exact", "value": "30ppm/K"},
         )
 
     def test_custom_field_cannot_collide_with_bom_labels(self):

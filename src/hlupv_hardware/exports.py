@@ -181,7 +181,28 @@ def _exclude_artifact_positions(path, references):
         writer.writerows(rows)
 
 
-def _normalized_requirement(name, raw, record):
+def _normalized_requirement(name, raw, record, descriptor=None):
+    if isinstance(descriptor, dict):
+        requirement = {
+            "raw": raw,
+            "type": descriptor["type"],
+            "comparison": descriptor.get("comparison", "exact"),
+        }
+        kind = descriptor["type"]
+        if kind == "quantity":
+            unit = descriptor["unit"]
+            pattern = rf"(\d+(?:\.\d+)?|\.\d+)\s*([pnumkMG]?)\s*{re.escape(unit)}"
+            match = re.fullmatch(pattern, raw.strip())
+            if not match:
+                return {"raw": raw, "type": kind, "comparison": "unknown"}
+            scale = {"": 0, "p": -12, "n": -9, "u": -6, "m": -3, "k": 3, "M": 6, "G": 9}
+            number = Decimal(match[1]).scaleb(scale[match[2]])
+            requirement.update(unit=unit, value=format(number.normalize(), "f"))
+        elif kind == "bool":
+            requirement["value"] = raw.strip().casefold() == "true"
+        else:
+            requirement["value"] = raw
+        return requirement
     template = record.get("template_type") if record else None
     try:
         if name == "Value" and template in {"resistor", "capacitor"}:
@@ -250,8 +271,13 @@ def _requirements_bom(
             }
             part_key = (values["Part ID"], values["Part Revision"])
             record = (records or {}).get(part_key)
+            descriptors = {
+                descriptor["name"]: descriptor
+                for descriptor in (record or {}).get("instance_fields", [])
+                if isinstance(descriptor, dict)
+            }
             requirements = {
-                name: _normalized_requirement(name, value, record)
+                name: _normalized_requirement(name, value, record, descriptors.get(name))
                 for name, value in values.items()
                 if name not in {
                     "Reference", "Footprint", "Part ID", "Part Revision", "Description",
