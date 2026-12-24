@@ -92,3 +92,79 @@ class Fabrication(unittest.TestCase):
                         tag, package, plots, construction, "token"
                     )
                 self.assertEqual(package.read_bytes(), downloaded)
+
+
+class ReviewedMain(unittest.TestCase):
+    def test_requires_exact_workflow_identity_and_commit(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with patch.object(manufacturing_release, "github_repository") as request:
+            request.side_effect = [
+                json.dumps({"protected": True}),
+                json.dumps({"id": 11}),
+                json.dumps(
+                    {
+                        "workflow_runs": [
+                            {
+                                "workflow_id": 10,
+                                "head_sha": sha,
+                                "conclusion": "success",
+                            },
+                            {
+                                "workflow_id": 11,
+                                "head_sha": "f" * 40,
+                                "conclusion": "success",
+                            },
+                            {
+                                "workflow_id": 11,
+                                "head_sha": sha,
+                                "conclusion": "success",
+                            },
+                        ]
+                    }
+                ),
+                json.dumps({"id": 12}),
+                json.dumps(
+                    {
+                        "workflow_runs": [
+                            {
+                                "workflow_id": 12,
+                                "head_sha": sha,
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                ),
+            ]
+            manufacturing_release.require_reviewed_main(sha, "token")
+        self.assertEqual(request.call_count, 5)
+
+    def test_rejects_unprotected_main_or_missing_exact_workflow_run(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with (
+            patch.object(
+                manufacturing_release,
+                "github_repository",
+                return_value=json.dumps({"protected": False}),
+            ),
+            self.assertRaisesRegex(HardwareError, "Protect main"),
+        ):
+            manufacturing_release.require_reviewed_main(sha, "token")
+
+        with patch.object(manufacturing_release, "github_repository") as request:
+            request.side_effect = [
+                json.dumps({"protected": True}),
+                json.dumps({"id": 11}),
+                json.dumps(
+                    {
+                        "workflow_runs": [
+                            {
+                                "workflow_id": 10,
+                                "head_sha": sha,
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                ),
+            ]
+            with self.assertRaisesRegex(HardwareError, "verified-parts.yml"):
+                manufacturing_release.require_reviewed_main(sha, "token")

@@ -32,13 +32,19 @@ def require_reviewed_main(sha, token):
     if not branch["protected"]:
         raise HardwareError("Protect main before staging a manufacturing release.")
     for workflow in ("verified-parts.yml", "board-review.yml"):
+        trusted = json.loads(github_repository(f"actions/workflows/{workflow}", token))
         runs = json.loads(
             github_repository(
                 f"actions/workflows/{workflow}/runs?branch=main&event=push&head_sha={sha}&status=success",
                 token,
             )
         )["workflow_runs"]
-        if not any(run["head_sha"] == sha and run["conclusion"] == "success" for run in runs):
+        if not any(
+            run["workflow_id"] == trusted["id"]
+            and run["head_sha"] == sha
+            and run["conclusion"] == "success"
+            for run in runs
+        ):
             raise HardwareError(f"Wait for {workflow} to succeed on main at {sha}.")
 
 

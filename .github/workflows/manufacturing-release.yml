@@ -105,6 +105,56 @@ jobs:
                 (.user.login | ascii_downcase) != ($actor | ascii_downcase) and
                 any(.environments[]; .name == "manufacturing-release"))
             ' >/dev/null
+      - name: Verify the active main ruleset has no bypass actors
+        env:
+          GH_TOKEN: ${{ secrets.MANUFACTURING_SETTINGS_TOKEN }}
+        run: |
+          set -o pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Set the environment secret MANUFACTURING_SETTINGS_TOKEN."
+            exit 1
+          fi
+          rules="$(gh api "repos/$GITHUB_REPOSITORY/rules/branches/main")"
+          if ! jq -e '
+            any(.[]; .type == "pull_request" and
+              .parameters.require_code_owner_review and
+              .parameters.dismiss_stale_reviews_on_push and
+              .parameters.require_last_push_approval and
+              .parameters.required_approving_review_count >= 1)
+            and any(.[]; .type == "required_status_checks" and
+              .parameters.strict_required_status_checks_policy and
+              (["Verified parts", "Board review / KiCad checks"] -
+                [.parameters.required_status_checks[].context] | length == 0))
+            and any(.[]; .type == "deletion")
+            and any(.[]; .type == "non_fast_forward")
+          ' <<<"$rules" >/dev/null; then
+            echo "::error::Main is missing the required independent-review and CI rules."
+            exit 1
+          fi
+          ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/rulesets?includes_parents=true" --jq '.[].id')"
+          if [ -z "$ids" ]; then
+            echo "::error::No readable active rulesets found for this repository."
+            exit 1
+          fi
+          matched=0
+          for id in $ids; do
+            ruleset="$(gh api "repos/$GITHUB_REPOSITORY/rulesets/$id")"
+            if jq -e '
+              .enforcement == "active" and
+              (.conditions.ref_name.include | index("refs/heads/main") != null)
+            ' <<<"$ruleset" >/dev/null; then
+              matched=1
+              if ! jq -e 'has("bypass_actors") and (.bypass_actors | length == 0)' \
+                <<<"$ruleset" >/dev/null; then
+                echo "::error::An active main ruleset permits bypass or its bypass policy is not visible."
+                exit 1
+              fi
+            fi
+          done
+          if [ "$matched" -ne 1 ]; then
+            echo "::error::Expected an active ruleset covering main."
+            exit 1
+          fi
       - name: Require GitHub immutable releases before writing anything
         env:
           GH_TOKEN: ${{ secrets.MANUFACTURING_SETTINGS_TOKEN }}
