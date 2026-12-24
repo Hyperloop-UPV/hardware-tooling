@@ -16,7 +16,7 @@ from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "7a6430986e8a70881e76e82ca0b8b88c5a0d1a61"
+VERIFIER = "ed6af886d35307074ecfa99b9a3a872c04588b03"
 
 
 def is_canonical_remote(url):
