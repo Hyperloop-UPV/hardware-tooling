@@ -63,18 +63,18 @@ def initialize(directory: Path, target: Path, workspace=None, *, dry_run=False) 
         "authoring_workspace": str(authoring),
         "library_pin": state["pin"],
         "next": (
-            f"Open {destination / 'design/Board.kicad_pro'} in KiCad. "
+            "Set KiCad environment variable HLUPV_ECAD_AUTHORING to "
+            f"{authoring}, then open {destination / 'design/Board.kicad_pro'}. "
             "Use `hw library add <part IDs>` here to preview draft parts."
         ),
     }
 
 
 def _point_blocks_at_authoring(root: Path, authoring: Path) -> None:
+    # Keep project data portable. KiCad expands this variable at runtime;
+    # never commit a machine-specific authoring path into the table.
     table = root / "design/design-block-lib-table"
     text = table.read_text(encoding="utf-8")
-    default = '"${KIPRJMOD}/ecad-library/blocks/HLUPV_Blocks.kicad_blocks"'
-    uri = (authoring / BLOCKS).resolve().as_posix()
-    escaped = uri.replace("\\", "\\\\").replace('"', '\\"')
-    if text.count(default) != 1:
+    expected = '"${HLUPV_ECAD_AUTHORING}/blocks/HLUPV_Blocks.kicad_blocks"'
+    if text.count(expected) != 1 or not (authoring / BLOCKS).is_dir():
         raise HardwareError(f"Unexpected design-block table template: {table}")
-    table.write_text(text.replace(default, f'"{escaped}"'), encoding="utf-8")

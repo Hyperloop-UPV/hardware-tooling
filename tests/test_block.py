@@ -51,8 +51,10 @@ class BlockWorkbenchTest(unittest.TestCase):
         self.assertTrue((target / "design/ecad-library/.git").exists())
         self.assertEqual(library.status(target)["state"], "matched")
         table = (target / "design/design-block-lib-table").read_text()
-        self.assertIn(str(self.author / block.BLOCKS), table)
+        self.assertIn("${HLUPV_ECAD_AUTHORING}/blocks/HLUPV_Blocks.kicad_blocks", table)
+        self.assertNotIn(str(self.author), table)
         self.assertEqual(git(target, "status", "--porcelain"), "")
+        self.assertIn("Set KiCad environment variable HLUPV_ECAD_AUTHORING", result["next"])
 
     def test_dry_run_and_existing_destination(self):
         target = self.root / "workbench"

@@ -468,6 +468,10 @@ cd ~/Projects/HyperloopUPV/block-workbench
 hw --workspace ~/Projects/HyperloopUPV/hardware/ecad-library library add HLUPV-PART-ID
 ```
 
+Set KiCad's `HLUPV_ECAD_AUTHORING` path in **Preferences → Configure Paths**
+to the authoring checkout reported by `hw block init`. The project table uses
+this variable rather than committing a machine-specific absolute path.
+
 Create draft parts in the authoring checkout with `hw part new ... --no-submit`.
 Then use `hw library add` in the workbench to preview those parts while
 designing the block. The workbench is a disposable KiCad project, not a board

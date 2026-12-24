@@ -1,9 +1,12 @@
 # Design-block workbench
 
 This is a disposable KiCad project for developing and testing shared design
-blocks. The project-specific `HLUPV_Blocks` library points to the ECAD
-authoring checkout selected when this workbench was created. Symbols and
-footprints use the `design/ecad-library` submodule and its local draft overlay.
+blocks. The project-specific `HLUPV_Blocks` library uses the
+`HLUPV_ECAD_AUTHORING` KiCad environment variable, so the project does not
+store a machine-specific authoring path. Set it in KiCad's
+**Preferences → Configure Paths** to the root of your ECAD authoring checkout.
+Symbols and footprints use the pinned `design/ecad-library` submodule and its
+local draft overlay.
 
 ## Workflow
 
