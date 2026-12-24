@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           repository: Hyperloop-UPV/ecad-library
-          ref: 596584aa0f1046dda7968a3653e3bafdda529017
+          ref: 49fc0aa446ae91efa9ed2d5d09d2650a889aab71
           path: .test-library
           fetch-depth: 0
           persist-credentials: false
