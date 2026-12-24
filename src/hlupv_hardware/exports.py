@@ -132,6 +132,55 @@ def _catalogue_records(root):
     return records
 
 
+def _artifact_references(pcb, records):
+    """Find direct PCB artifacts by their explicit catalogue identity fields."""
+    identities = {
+        key
+        for key, record in records.items()
+        if record.get("record_type") == "artifact"
+    }
+    if not identities:
+        return set()
+    try:
+        board = sexpdata.loads(pcb.read_text(encoding="utf-8-sig"))
+    except Exception as error:
+        raise HardwareError(f"Cannot read PCB artifact identities from {pcb}: {error}") from error
+
+    def children(node, name):
+        tag = sexpdata.Symbol(name)
+        return [
+            item for item in node[1:]
+            if isinstance(item, list) and item and item[0] == tag
+        ]
+
+    references = set()
+    for footprint in children(board, "footprint"):
+        fields = {
+            item[1]: item[2]
+            for item in children(footprint, "property")
+            if len(item) >= 3 and isinstance(item[1], str) and isinstance(item[2], str)
+        }
+        if (fields.get("Part ID"), fields.get("Part Revision")) in identities:
+            if fields.get("Reference"):
+                references.add(fields["Reference"])
+    return references
+
+
+def _exclude_artifact_positions(path, references):
+    if not references:
+        return
+    header = POSITION_HEADER.split(",")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if reader.fieldnames != header:
+            raise HardwareError(f"Unexpected columns in {path.name}; check the KiCad preset.")
+        rows = [row for row in reader if row.get("Ref") not in references]
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
 def _normalized_requirement(name, raw, record):
     template = record.get("template_type") if record else None
     try:
@@ -372,6 +421,8 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
                 env={"KICAD_CONFIG_HOME": str(config)},
                 timeout=300,
             )
+        records = _catalogue_records(root)
+        _exclude_artifact_positions(positions, _artifact_references(pcb, records))
         pages = _validate_pdf(schematic)
         _validate_pdf(layout, len(layers))
         _validate_csv(bom, ",".join(bom_labels))
@@ -385,7 +436,7 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
             design_id=settings["text_variables"].get("DESIGN_ID"),
             board_commit=_commit_if_clean(root),
             library_commit=_commit_if_clean(project.parent / "ecad-library"),
-            records=_catalogue_records(root),
+            records=records,
             provisional={
                 (row["part_id"], str(row["revision"]))
                 for row in drafts.dependencies(root)

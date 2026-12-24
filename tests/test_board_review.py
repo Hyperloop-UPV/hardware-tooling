@@ -121,6 +121,34 @@ class Drawings(unittest.TestCase):
         with self.assertRaisesRegex(HardwareError, "Unexpected columns"):
             exports._validate_csv(csv, exports.BOM_HEADER)
 
+    def test_positions_exclude_artifacts_by_identity_not_shared_package(self):
+        pcb = self.root / "design/Board.kicad_pcb"
+        pcb.write_text(
+            '(kicad_pcb '
+            '(footprint "MountingHole" (property "Reference" "MH1") '
+            '(property "Part ID" "HLUPV-HOLE") (property "Part Revision" "1")) '
+            '(footprint "MountingHole" (property "Reference" "J1") '
+            '(property "Part ID" "HLUPV-CONNECTOR") (property "Part Revision" "1")))'
+        )
+        artifact = ("HLUPV-HOLE", "1")
+        references = exports._artifact_references(
+            pcb, {artifact: {"record_type": "artifact"}}
+        )
+        self.assertEqual(references, {"MH1"})
+        positions = self.root / "positions.csv"
+        with positions.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=exports.POSITION_HEADER.split(","))
+            writer.writeheader()
+            writer.writerows(
+                [
+                    dict(zip(exports.POSITION_HEADER.split(","), ["MH1", "MountingHole", "MountingHole", "0", "0", "0", "top"])),
+                    dict(zip(exports.POSITION_HEADER.split(","), ["J1", "Conn", "MountingHole", "1", "2", "90", "top"])),
+                ]
+            )
+        exports._exclude_artifact_positions(positions, references)
+        with positions.open(newline="", encoding="utf-8") as stream:
+            self.assertEqual([row["Ref"] for row in csv.DictReader(stream)], ["J1"])
+
     def test_requirements_bom_keeps_per_reference_custom_requirements(self):
         project = self.root / "design/Demo.kicad_pro"
         schematic = project.with_suffix(".kicad_sch")
