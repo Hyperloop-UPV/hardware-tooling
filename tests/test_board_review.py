@@ -1,5 +1,6 @@
 """Exercise review policy, reports and export failures without installing KiCad in unit CI."""
 
+import csv
 import json
 import tempfile
 import unittest
@@ -34,7 +35,7 @@ class Drawings(unittest.TestCase):
                 }
             )
         )
-        (design / "Demo.kicad_sch").touch()
+        (design / "Demo.kicad_sch").write_text("(kicad_sch)")
         (design / "Demo.kicad_dru").touch()
         (design / "Demo.kicad_pcb").write_text(
             "(kicad_pcb (version 20260206) (general (thickness 1.6)) "
@@ -55,9 +56,9 @@ class Drawings(unittest.TestCase):
                 self.assertIn("Voltage", fields)
                 self.assertIn("Power", fields)
                 self.assertIn("Dielectric", fields)
-                self.assertIn("Tolerance", args[args.index("--group-by") + 1])
+                self.assertEqual(args[args.index("--group-by") + 1], "Reference")
                 self.assertIn("--exclude-dnp", args)
-                target.write_text(exports.BOM_HEADER + "\n")
+                target.write_text(",".join(args[args.index("--labels") + 1].split(",")) + "\n")
             elif args[3] == "pos":
                 self.assertEqual(args[args.index("--units") + 1], "mm")
                 self.assertEqual(args[args.index("--side") + 1], "both")
@@ -77,7 +78,11 @@ class Drawings(unittest.TestCase):
         self.assertEqual(len(result["pcb_pages"]), 8)
         self.assertEqual(
             sorted(p.name for p in (self.root / "build").iterdir()),
-            ["bom.csv", "pcb.pdf", "positions.csv", "schematic.pdf"],
+            ["bom.csv", "pcb.pdf", "positions.csv", "requirements-bom.json", "schematic.pdf"],
+        )
+        self.assertEqual(
+            json.loads((self.root / "build/requirements-bom.json").read_text())["components"],
+            [],
         )
 
     def test_variant_is_passed_to_all_exports_and_kept_separate(self):
@@ -91,14 +96,16 @@ class Drawings(unittest.TestCase):
             target = Path(args[args.index("-o") + 1])
             if args[3] == "pdf":
                 target.write_bytes(pdf(8 if args[1] == "pcb" else 1))
+            elif args[3] == "bom":
+                target.write_text(",".join(args[args.index("--labels") + 1].split(",")) + "\n")
             else:
-                target.write_text(
-                    exports.BOM_HEADER if args[3] == "bom" else exports.POSITION_HEADER
-                )
+                target.write_text(exports.POSITION_HEADER)
 
         with patch.object(exports, "run", fake):
             result = exports.review_files(self.root, variant="Lab A")
-            self.assertEqual(len(result["files"]), 4)
+            self.assertEqual(len(result["files"]), 5)
+            bom = self.root / result["files"][3]
+            self.assertEqual(json.loads(bom.read_text())["variant"], "Lab A")
             for name in result["files"]:
                 self.assertTrue(name.startswith("build/variants/Lab A/"))
                 self.assertTrue((self.root / name).is_file())
@@ -113,6 +120,96 @@ class Drawings(unittest.TestCase):
         csv.write_text("Wrong,Columns\n")
         with self.assertRaisesRegex(HardwareError, "Unexpected columns"):
             exports._validate_csv(csv, exports.BOM_HEADER)
+
+    def test_requirements_bom_keeps_per_reference_custom_requirements(self):
+        project = self.root / "design/Demo.kicad_pro"
+        schematic = project.with_suffix(".kicad_sch")
+        schematic.write_text(
+            '(kicad_sch (symbol (property "TempCo" "30ppm/K")))'
+        )
+        fields = exports._schematic_bom_fields(project)
+        self.assertIn("TempCo", fields)
+        labels = exports._bom_labels(fields)
+        source = self.root / "rows.csv"
+        rows = []
+        for reference, tolerance, tempco in (
+            ("R1", "1%", "30ppm/K"),
+            ("R2", "5%", "30ppm/K"),
+            ("R3", "1%", "100ppm/K"),
+        ):
+            values = dict.fromkeys(labels, "")
+            values.update(
+                {
+                    "Refs": reference,
+                    "Qty": "1",
+                    "Value": "10k",
+                    "Tolerance": tolerance,
+                    "TempCo": tempco,
+                    "Part ID": "HLUPV-RESISTOR",
+                    "Part Revision": "1",
+                    "Footprint": "R_0603",
+                }
+            )
+            rows.append(values)
+        with source.open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=labels)
+            writer.writeheader()
+            writer.writerows(rows)
+
+        target = self.root / "requirements-bom.json"
+        exports._requirements_bom(
+            source,
+            target,
+            None,
+            fields,
+            labels,
+            design_id="TEST-01",
+            board_commit=None,
+            library_commit=None,
+            records={
+                ("HLUPV-RESISTOR", "1"): {
+                    "record_type": "template",
+                    "template_type": "resistor",
+                }
+            },
+            provisional={("HLUPV-RESISTOR", "1")},
+        )
+        result = json.loads(target.read_text())
+        self.assertEqual(result["format_version"], 1)
+        self.assertEqual(result["design_id"], "TEST-01")
+        self.assertIsNone(result["board_commit"])
+        self.assertIsNone(result["library_commit"])
+        self.assertEqual([item["reference"] for item in result["components"]], ["R1", "R2", "R3"])
+        self.assertEqual(
+            [item["requirements"]["TempCo"] for item in result["components"]],
+            [
+                {"raw": "30ppm/K", "comparison": "exact"},
+                {"raw": "30ppm/K", "comparison": "exact"},
+                {"raw": "100ppm/K", "comparison": "exact"},
+            ],
+        )
+        self.assertTrue(all(item["record_type"] == "template" for item in result["components"]))
+        self.assertTrue(all(item["provisional"] for item in result["components"]))
+        self.assertEqual(
+            [item["requirements"]["Tolerance"] for item in result["components"]],
+            [
+                {"raw": "1%", "unit": "%", "value": "1", "comparison": "max"},
+                {"raw": "5%", "unit": "%", "value": "5", "comparison": "max"},
+                {"raw": "1%", "unit": "%", "value": "1", "comparison": "max"},
+            ],
+        )
+        self.assertEqual(
+            result["components"][0]["requirements"]["Value"],
+            {"raw": "10k", "unit": "ohm", "value": "10000", "comparison": "exact"},
+        )
+        self.assertEqual(
+            result["components"][0]["requirements"]["TempCo"],
+            {"raw": "30ppm/K", "comparison": "exact"},
+        )
+
+    def test_custom_field_cannot_collide_with_bom_labels(self):
+        with self.assertRaisesRegex(HardwareError, "collides with a BOM export label"):
+            exports._bom_labels((*exports.BOM_FIELDS, "Qty"))
 
     def test_incomplete_export_never_reuses_previous_files(self):
         output = self.root / "build"

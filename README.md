@@ -208,8 +208,8 @@ CLI installations. The `job.workflow_*` fields require GitHub.com.
 
 The review artifact contains the raw ERC and DRC JSON reports and
 `review.json` with the evaluated commits, tool version, check results
-and PCB page order. CI exports PDFs and CSVs for the base design and every
-named KiCad variant. Keep variant names unique across Windows and Linux.
+and PCB page order. CI exports PDFs, BOMs and positions for the base design
+and every named KiCad variant. Keep variant names unique across Windows and Linux.
 PRs check GitHub's proposed merge commit. Review
 warnings, exclusions and ignored checks even when the job passes. Design
 errors still produce drawings when KiCad can read the files. A process
@@ -220,15 +220,18 @@ The PCB PDF shows each copper layer in order, followed by front and back
 silkscreen and fabrication layers. Each page includes `Edge.Cuts`. The
 print theme is loaded in a temporary configuration directory. Exporting
 leaves the designer's KiCad preferences and board files alone. These
-drawings and CSVs are for review only.
+drawings and exports are previews only.
 
-KiCad generates `bom.csv` with the template's **HLUPV Assembly** preset.
-It groups fitted parts by Part ID, Part Revision, Manufacturer and MPN.
-`positions.csv` uses native KiCad coordinates in mm, both sides and the
-default origin. Both exports omit DNP parts. The schematic controls BOM
-inclusion; the PCB controls placement inclusion. A schematic-only item can
-appear in the BOM without a placement. Confirm supplier conventions before
-using any position file for assembly.
+`requirements-bom.json` and `bom.csv` preserve one row per reference instead
+of trusting a fixed grouping preset. The JSON keeps Part ID/revision,
+footprint, populated requirements and exact Manufacturer/MPN fields; custom
+schematic fields are retained as raw requirements too. Output is versioned,
+variant-specific, marked `preview`, and only claims a board commit when the
+board worktree is clean. `positions.csv` uses native KiCad coordinates in mm,
+both sides and the default origin. BOM and position exports omit DNP parts.
+The schematic controls BOM inclusion; the PCB controls placement inclusion.
+A schematic-only item can appear in the BOM without a placement. Confirm
+supplier conventions before using any position file for assembly.
 
 ## Work on components
 

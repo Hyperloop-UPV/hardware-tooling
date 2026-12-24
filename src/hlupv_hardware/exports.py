@@ -3,11 +3,15 @@
 import csv
 import json
 import re
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import board, stackup
-from .tools import HardwareError, kicad, run
+import sexpdata
+
+from . import board, drafts, stackup
+from .passives import quantity
+from .tools import HardwareError, git, kicad, run
 
 BOM_FIELDS = (
     "Reference", "Value", "Footprint", "Part ID", "Part Revision", "Description",
@@ -18,8 +22,7 @@ BOM_LABELS = (
     "Manufacturer", "MPN", "Tolerance", "Voltage", "Power", "Dielectric", "Qty",
 )
 BOM_GROUP_BY = (
-    "Value", "Footprint", "Part ID", "Part Revision", "Manufacturer", "MPN",
-    "Tolerance", "Voltage", "Power", "Dielectric",
+    "Reference",
 )
 BOM_HEADER = ",".join(BOM_LABELS)
 POSITION_HEADER = "Ref,Val,Package,PosX,PosY,Rot,Side"
@@ -53,6 +56,200 @@ def _validate_csv(path, header):
     with path.open(encoding="utf-8-sig", newline="") as stream:
         if next(csv.reader(stream), None) != header.split(","):
             raise HardwareError(f"Unexpected columns in {path.name}; check the KiCad preset.")
+
+
+def _schematic_bom_fields(project):
+    fields = set(BOM_FIELDS)
+    for path in project.parent.rglob("*.kicad_sch"):
+        if path.is_symlink() or path.is_junction():
+            raise HardwareError(f"Refusing linked schematic while discovering BOM fields: {path}")
+        try:
+            root = sexpdata.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception as error:
+            raise HardwareError(f"Cannot read schematic fields from {path}: {error}") from error
+        def symbols(value):
+            if not isinstance(value, list):
+                return
+            if value and str(value[0]) == "symbol":
+                for item in value[1:]:
+                    if (
+                        isinstance(item, list)
+                        and len(item) > 2
+                        and str(item[0]) == "property"
+                        and isinstance(item[1], str)
+                        and item[1]
+                    ):
+                        name = item[1]
+                        if any(char in name for char in ",\r\n"):
+                            raise HardwareError(
+                                f"Unsupported comma or newline in BOM field name: {name!r}"
+                            )
+                        fields.add(name)
+            for item in value:
+                symbols(item)
+
+        symbols(root)
+    additional = sorted(fields - set(BOM_FIELDS), key=lambda value: (value.casefold(), value))
+    return (*BOM_FIELDS, *additional)
+
+
+def _bom_labels(fields):
+    labels = dict(zip(BOM_FIELDS, BOM_LABELS, strict=True))
+    result = tuple(labels.get(name, name) for name in fields)
+    if len({name.casefold() for name in result}) != len(result):
+        raise HardwareError("A custom schematic field collides with a BOM export label.")
+    return result
+
+
+def _commit_if_clean(repository):
+    try:
+        if git(repository, "status", "--porcelain"):
+            return None
+        return git(repository, "rev-parse", "HEAD")
+    except HardwareError:
+        return None
+
+
+def _catalogue_records(root):
+    records = {}
+    for location in (
+        root / "design/drafts/parts",
+        root / "design/ecad-library/parts",
+    ):
+        if not location.is_dir():
+            continue
+        if location.is_symlink() or location.is_junction():
+            raise HardwareError(f"Refusing linked catalogue records: {location}")
+        for path in location.glob("*/*.json"):
+            if path.is_symlink() or path.is_junction():
+                raise HardwareError(f"Refusing linked catalogue record: {path}")
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                key = (record["part_id"], str(record["revision"]))
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise HardwareError(f"Invalid catalogue record {path}: {error}") from error
+            records[key] = record
+    return records
+
+
+def _normalized_requirement(name, raw, record):
+    template = record.get("template_type") if record else None
+    try:
+        if name == "Value" and template in {"resistor", "capacitor"}:
+            unit = "R" if template == "resistor" else "F"
+            value = quantity(raw, unit)
+            return {
+                "raw": raw,
+                "unit": "ohm" if template == "resistor" else "F",
+                "value": format(value.normalize(), "f"),
+                "comparison": "exact",
+            }
+        if name == "Tolerance" and template in {"resistor", "capacitor"}:
+            value = Decimal(raw.removesuffix("%"))
+            return {
+                "raw": raw,
+                "unit": "%",
+                "value": format(value.normalize(), "f"),
+                "comparison": "max",
+            }
+        if name in {"Voltage", "Power"} and template in {"resistor", "capacitor"}:
+            value = quantity(raw, "V" if name == "Voltage" else "W")
+            return {
+                "raw": raw,
+                "unit": "V" if name == "Voltage" else "W",
+                "value": format(value.normalize(), "f"),
+                "comparison": "min",
+            }
+    except (HardwareError, ArithmeticError, ValueError):
+        return {"raw": raw, "comparison": "unknown"}
+    return {"raw": raw, "comparison": "exact"}
+
+
+def _requirements_bom(
+    source,
+    target,
+    variant,
+    fields,
+    labels,
+    *,
+    design_id,
+    board_commit,
+    library_commit,
+    records=None,
+    provisional=(),
+):
+    _validate_csv(source, ",".join(labels))
+    components = []
+    with source.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            references = [part.strip() for part in row.get("Refs", "").split(",") if part.strip()]
+            if len(references) != 1:
+                raise HardwareError(
+                    "KiCad grouped BOM rows despite per-reference export; refusing to lose requirements."
+                )
+            try:
+                quantity = int(row.get("Qty", ""))
+            except ValueError as error:
+                raise HardwareError(f"Invalid KiCad BOM quantity for {references[0]}.") from error
+            if quantity != 1:
+                raise HardwareError(
+                    f"Expected one physical instance for {references[0]}, got quantity {quantity}."
+                )
+            values = {
+                name: row.get(label, "")
+                for name, label in zip(fields, labels, strict=True)
+            }
+            part_key = (values["Part ID"], values["Part Revision"])
+            record = (records or {}).get(part_key)
+            requirements = {
+                name: _normalized_requirement(name, value, record)
+                for name, value in values.items()
+                if name not in {
+                    "Reference", "Footprint", "Part ID", "Part Revision", "Description",
+                    "Manufacturer", "MPN", "QUANTITY",
+                }
+                and value != ""
+            }
+            manufacturer_parts = record.get("manufacturer_parts", []) if record else []
+            if not manufacturer_parts and values["Manufacturer"] and values["MPN"]:
+                manufacturer_parts = [
+                    {"manufacturer": values["Manufacturer"], "mpn": values["MPN"]}
+                ]
+            components.append(
+                {
+                    "reference": references[0],
+                    "part_id": values["Part ID"] or None,
+                    "revision": int(values["Part Revision"]) if values["Part Revision"].isdigit() else None,
+                    "record_type": (
+                        record.get("record_type", "part") if record is not None else None
+                    ),
+                    "footprint": values["Footprint"] or None,
+                    "quantity": 1,
+                    "populated": True,
+                    "provisional": part_key in provisional if record is not None else None,
+                    "requirements": requirements,
+                    "manufacturer_parts": manufacturer_parts,
+                }
+            )
+    components.sort(key=lambda item: item["reference"].casefold())
+    target.write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "design_id": design_id,
+                "board_commit": board_commit,
+                "library_commit": library_commit,
+                "variant": variant if variant is not None else "default",
+                "status": "preview",
+                "components": components,
+            },
+            ensure_ascii=False,
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 def _validate_pdf(path, expected_pages=None):
@@ -106,7 +303,10 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
         (themes / theme.name).write_bytes(theme.read_bytes())
         schematic, layout = Path(temp) / "schematic.pdf", Path(temp) / "pcb.pdf"
         bom, positions = Path(temp) / "bom.csv", Path(temp) / "positions.csv"
+        requirements_bom = Path(temp) / "requirements-bom.json"
         sch = project.with_suffix(".kicad_sch")
+        bom_fields = _schematic_bom_fields(project)
+        bom_labels = _bom_labels(bom_fields)
         for editor, kind, source, target, flags in (
             (
                 "sch",
@@ -142,9 +342,9 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
                 bom,
                 [
                     "--fields",
-                    ",".join(BOM_FIELDS),
+                    ",".join(bom_fields),
                     "--labels",
-                    ",".join(BOM_LABELS),
+                    ",".join(bom_labels),
                     "--group-by",
                     ",".join(BOM_GROUP_BY),
                     "--exclude-dnp",
@@ -174,9 +374,27 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
             )
         pages = _validate_pdf(schematic)
         _validate_pdf(layout, len(layers))
-        _validate_csv(bom, BOM_HEADER)
+        _validate_csv(bom, ",".join(bom_labels))
         _validate_csv(positions, POSITION_HEADER)
-        files = [path.replace(build / path.name) for path in (schematic, layout, bom, positions)]
+        _requirements_bom(
+            bom,
+            requirements_bom,
+            variant,
+            bom_fields,
+            bom_labels,
+            design_id=settings["text_variables"].get("DESIGN_ID"),
+            board_commit=_commit_if_clean(root),
+            library_commit=_commit_if_clean(project.parent / "ecad-library"),
+            records=_catalogue_records(root),
+            provisional={
+                (row["part_id"], str(row["revision"]))
+                for row in drafts.dependencies(root)
+            },
+        )
+        files = [
+            path.replace(build / path.name)
+            for path in (schematic, layout, bom, requirements_bom, positions)
+        ]
     return {
         "kicad": version,
         "variant": variant if variant is not None else "default",
