@@ -55,6 +55,126 @@ def init(root, overrides=None, *, dry_run=False):
     return {"action": "would create" if dry_run else "created", "path": str(local), **inputs}
 
 
+def adopt(root, *, dry_run=False, replace_settings=False):
+    """Adopt only supported native constraints; never rewrite KiCad design files."""
+    local, selected = _paths(root)
+    if selected.exists():
+        raise HardwareError("Deselect the manufacturer profile before adopting native settings.")
+    project, _ = board.project(root)
+    pro = json.loads(project.read_bytes(), object_pairs_hook=fab.unique_keys)
+    pcb = project.with_suffix(".kicad_pcb")
+    layers, physical, _ = stackup.inspect(pcb.read_bytes())
+    try:
+        rules = pro["board"]["design_settings"]["rules"]
+        (default,) = (item for item in pro["net_settings"]["classes"] if item["name"] == "Default")
+    except (KeyError, ValueError) as error:
+        raise HardwareError(f"Cannot adopt unexpected KiCad rule settings: {error}") from error
+
+    mappings = {
+        "min_track_width_mm": ("rules", "min_track_width"),
+        "min_clearance_mm": ("rules", "min_clearance"),
+        "min_copper_edge_clearance_mm": ("rules", "min_copper_edge_clearance"),
+        "min_hole_clearance_mm": ("rules", "min_hole_clearance"),
+        "min_hole_to_hole_mm": ("rules", "min_hole_to_hole"),
+        "min_drill_mm": ("rules", "min_through_hole_diameter"),
+        "min_annular_ring_mm": ("rules", "min_via_annular_width"),
+        "min_via_diameter_mm": ("rules", "min_via_diameter"),
+    }
+    defaults = {
+        "track_width_mm": "track_width",
+        "clearance_mm": "clearance",
+        "via_drill_mm": "via_drill",
+        "via_diameter_mm": "via_diameter",
+    }
+    data = fab.load(local, "board") if local.exists() else fab.initialize(layers)
+    candidate = json.loads(json.dumps(data))
+    candidate["required"]["layers"] = layers
+    mapped = {}
+    for field, (section, native) in mappings.items():
+        source = rules if section == "rules" else default
+        if type(source.get(native)) not in (int, float) or not math.isfinite(source[native]):
+            raise HardwareError(f"Cannot adopt non-numeric KiCad field {section}.{native}.")
+        candidate["required"][field] = float(source[native])
+        mapped[f"required.{field}"] = float(source[native])
+    for field, native in defaults.items():
+        if type(default.get(native)) not in (int, float) or not math.isfinite(default[native]):
+            raise HardwareError(f"Cannot adopt non-numeric KiCad field Default.{native}.")
+        candidate["recommended"][field] = float(default[native])
+        mapped[f"recommended.{field}"] = float(default[native])
+    candidate.pop("applied", None)
+    changes = list(_differences(data, candidate))
+    needs_write = not local.exists() or bool(changes)
+    unmapped = [
+        f"rules.{key}"
+        for key in sorted(set(rules) - {native for _, native in mappings.values()})
+    ]
+    unmapped.extend(
+        f"Default.{key}" for key in sorted(set(default) - set(defaults.values()))
+    )
+    if physical["stackup"] is not None:
+        unmapped.append("physical stackup: inspect and record board requirements manually")
+    result = {
+        "action": (
+            "unchanged"
+            if not needs_write
+            else "would adopt"
+            if dry_run
+            else "adopted"
+        ),
+        "mapped": mapped,
+        "unmapped": unmapped,
+        "changes": changes,
+        "kicad_files_changed": [],
+    }
+    if not needs_write:
+        return result
+    if local.exists() and not replace_settings:
+        return {
+            **result,
+            "action": "blocked",
+            "requires_replace_settings": True,
+            "guidance": "Review the proposed board.json changes and rerun with --replace-settings.",
+        }
+    if dry_run:
+        return result
+    local.parent.mkdir(exist_ok=True)
+    original = {local: local.read_bytes() if local.exists() else None}
+    _write(original, {local: _encoded(candidate, original[local] or b"")})
+    return result
+
+
+def deselect(root, *, dry_run=False):
+    """Remove supplier selection and profile ownership, preserving native settings."""
+    local, selected = _paths(root)
+    if not selected.exists():
+        return {"action": "unchanged", "selected": None}
+    if not local.exists():
+        raise HardwareError("Missing manufacturing/board.json beside the selected profile.")
+    data = fab.load(local, "board")
+    data.pop("applied", None)
+    original = {local: local.read_bytes(), selected: selected.read_bytes()}
+    updated = _encoded(data, original[local])
+    if dry_run:
+        return {
+            "action": "would deselect",
+            "files": ["manufacturing/board.json", "manufacturing/manufacturer.json"],
+            "kicad_files_changed": [],
+        }
+    _write({local: original[local]}, {local: updated})
+    try:
+        if selected.read_bytes() != original[selected]:
+            raise HardwareError(f"{selected} changed during deselection. Retry.")
+        selected.unlink()
+    except (HardwareError, OSError):
+        _replace(local, original[local])
+        raise
+    return {
+        "action": "deselected; native KiCad settings unchanged",
+        "files": ["manufacturing/board.json", "manufacturing/manufacturer.json"],
+        "kicad_files_changed": [],
+    }
+
+
 def validate(path):
     data = fab.read(path)
     kind = "board" if isinstance(data, dict) and "required" in data else "manufacturer"
@@ -89,9 +209,10 @@ def _project_settings(project, hard, routing):
                 if type(obj[key]) not in (int, float) or not math.isfinite(obj[key]):
                     raise ValueError(f"Invalid {label}.{key}")
                 previous[f"{label}.{key}"] = float(obj[key])
-                target[f"{label}.{key}"] = float(value)
-                if obj[key] != value:
-                    obj[key] = value
+                effective = max(float(obj[key]), float(value))
+                target[f"{label}.{key}"] = effective
+                if obj[key] != effective:
+                    obj[key] = effective
         return previous, target
     except (TypeError, KeyError, ValueError) as exc:
         raise HardwareError(
@@ -257,6 +378,7 @@ def evaluate(
         review.append(
             "Managed settings differ. Reconcile in board.json or review --replace-settings."
         )
+    fields = fab.field_status(profile)
     result = {
         "ok": not (issues or gaps),
         "profile": profile["id"],
@@ -265,10 +387,16 @@ def evaluate(
         "notes": profile.get("notes") or "none",
         "conflicts": issues,
         "unknowns": gaps,
+        "known_fields": fields["known"],
+        "unknown_fields": fields["unknown"],
+        "not_applicable_fields": fields["not_applicable"],
+        "applicable_fields": fields["applicable"],
         "review": review,
         "limits_mm": hard,
         "default_net_class_mm": routing,
-        "advisory_clearance_mm": max(hard["min_clearance_mm"], data["recommended"]["clearance_mm"]),
+        "advisory_clearance_mm": max(
+            hard.get("min_clearance_mm", 0), data["recommended"]["clearance_mm"]
+        ),
         "settings_changed_outside_tool": drift,
         "requires_replace_settings": protect,
         "inputs_changed": changed,
@@ -279,7 +407,7 @@ def evaluate(
     if action == "check":
         result["ok"] = result["ok"] and not (drift or changes or changed)
         return result
-    if not result["ok"]:
+    if issues:
         return {**result, "action": "blocked"}
     next_pro = _encoded(pro, original[project]) if old != new else original[project]
     if drc or action == "apply":
@@ -313,7 +441,12 @@ def evaluate(
     }
     updates = {p: b for p, b in updates.items() if b != original[p]}
     result["files"] = [p.relative_to(root).as_posix() for p in updates]
-    if not result["ok"]:
+    if issues or (protect and not replace_settings) or (
+        action == "apply"
+        and "candidate_drc" in result
+        and result["candidate_drc"]["error"]
+        and not allow_drc_errors
+    ):
         return {**result, "action": "blocked"}
     if not updates:
         return {**result, "action": "unchanged"}
@@ -323,4 +456,9 @@ def evaluate(
         raise HardwareError("Close KiCad before applying a profile.")
     _paths(root)
     _write(original, updates)
-    return {**result, "action": "applied; review git diff and run hw check"}
+    action_result = (
+        "applied partial settings; missing supplier data still blocks fabrication"
+        if gaps
+        else "applied; review git diff and run hw check"
+    )
+    return {**result, "action": action_result}

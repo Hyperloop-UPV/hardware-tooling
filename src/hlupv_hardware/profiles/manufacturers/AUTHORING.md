@@ -31,14 +31,20 @@ structure. Never use example dimensions to fill gaps in supplier data.
    `mask_mm` applies to each face. Check that copper, dielectrics and both
    masks sum to a value inside the quoted tolerance. Confirm electrical
    data at the relevant frequency.
-6. Put unresolved issues in `unknowns`. Set `stackup` to `null` if it
-   cannot be established. Leave unverified mandatory fields out of the
-   draft and report validation failures. Unknowns block adoption. For
+6. Put explanatory unresolved issues in `unknowns`. Every supported `limits`
+   key is required by schema version 2: use a positive number only when the
+   value is sourced, otherwise use `null`. List a key in `not_applicable` only
+   when the specified service/process genuinely does not use that feature;
+   the corresponding limit must still be `null`. A missing applicable limit
+   is unknown and blocks fabrication qualification. Set `stackup` to `null`
+   if it cannot be established; that also blocks qualification. For
    unsupported features such as microvias, sequential lamination or
    asymmetric masks, obtain engineering review before extending the model.
 7. Run `hw profile validate draft.json`. Check the reported gaps, then have
    another engineer compare the draft with the cited specifications and
    confirm sponsorship terms. Validation cannot verify source accuracy.
+   Partial profiles can inform design-time constraints but never authorize
+   fabrication while applicable supplier data is unknown.
    Put the reviewed file here as `<id>.json` and submit it for review.
    The test suite checks every bundled file. The next installed version
    exposes it through `hw profile list`. Existing boards retain their copy.

@@ -12,6 +12,11 @@ supplier compatibility. The bundled example uses invented values for testing.
    during initialization, use `hw profile init --from overrides.json`, e.g.
    `{"required":{"min_clearance_mm":0.25},"recommended":{"via_drill_mm":0.35}}`.
    Initialization only creates this file; it leaves the KiCad project alone.
+    For an existing project, `hw profile adopt --dry-run` previews supported
+    global rules and Default net-class values copied into `board.json`.
+    Review unmapped settings and then run `hw profile adopt`. If a board input
+    already exists and would change, adoption requires `--replace-settings`;
+    it never edits KiCad files.
 2. `hw profile list` lists bundled manufacturer IDs. It is empty until
    reviewed profiles are added. Use an ID or a path ending in `.json`
    for each candidate. Paths are relative to the working directory or `-C`.
@@ -25,12 +30,19 @@ supplier compatibility. The bundled example uses invented values for testing.
    snapshot, board application record and affected native files. Review
    `git status` and `git diff`, including the two new files when first added.
    Stage and commit them together. The command leaves the Git index alone.
+   A partial profile can be applied for design-time constraints, but its
+   unknown applicable fields remain visible and it cannot qualify the board
+   for fabrication.
 5. `hw profile check` verifies the two saved inputs and native settings
    offline. `hw check` also runs ERC, DRC with zone refill and schematic
    parity on the actual project. Before selection, ordinary checks remain
    available. After selection, input or settings drift fails both checks.
    To reapply the saved supplier after editing board requirements, omit the
    candidate: `hw profile apply --dry-run`, then `hw profile apply`.
+   `hw profile deselect` removes the selected supplier snapshot and clears
+   profile ownership while preserving native KiCad settings. Reconcile those
+   settings manually or adopt them into board inputs before selecting another
+   supplier.
 
 If applying would lower existing values on first adoption, replace an
 existing physical stackup on first adoption, or overwrite subsequent
@@ -59,6 +71,12 @@ When creating the board, fill only unspecified settings from the template.
 Keep the resulting values, including adopted defaults, in the board input.
 An explicit board choice replaces its corresponding default. A missing
 supplier capability stays unknown. Never fill it from a board default.
+Manufacturer fields are `known` when a sourced numeric limit is present,
+`unknown` when the service has not established it, or `not_applicable` only
+when the documented process genuinely does not use that feature. Unknown
+applicable limits and unavailable physical stackup are surfaced by compare
+and prevent fabrication qualification; `not_applicable` is not a substitute
+for missing evidence.
 
 Template updates require explicit adoption. More templates can be added later
 if repeated design needs justify them. Board categories do not select
@@ -67,7 +85,7 @@ different review procedures.
 ## Combine the inputs
 
 Compare values only when their scope, units and measurement definitions agree.
-Version 1 supports eight global minima for conventional through-hole designs.
+Schema version 2 supports eight global minima for conventional through-hole designs.
 Use the strictest applicable value across layers for each global rule.
 
 1. Take the larger minimum for each rule. Require matching copper layer counts.

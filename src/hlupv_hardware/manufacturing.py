@@ -57,6 +57,16 @@ def validate(value, kind):
         if required["layers"] == 2 and "min_inner_copper_mm" in required:
             raise HardwareError("Two-layer boards have no inner copper.")
         return
+    not_applicable = set(value.get("not_applicable", []))
+    known = {
+        key for key, limit in value["limits"].items()
+        if limit is not None
+    }
+    if conflict := known & not_applicable:
+        raise HardwareError(
+            "Manufacturer fields cannot be both known and not applicable: "
+            + ", ".join(sorted(conflict))
+        )
     build = value["construction"]
     if build["tolerance_mm"] >= build["thickness_mm"]:
         raise HardwareError("Thickness tolerance must be smaller than nominal thickness.")
@@ -109,9 +119,40 @@ def initialize(layers, overrides=None):
 
 def unknowns(profile):
     gaps = list(profile.get("unknowns", []))
+    not_applicable = set(profile.get("not_applicable", []))
+    for key in sorted(set(SCHEMA["$defs"]["limits"]["properties"]) - not_applicable):
+        if profile["limits"].get(key) is None:
+            gaps.append(f"Manufacturer limit unavailable: {key}")
     if profile["construction"]["stackup"] is None:
         gaps.append("Physical stackup unavailable")
     return gaps
+
+
+def field_status(profile):
+    not_applicable = set(profile.get("not_applicable", []))
+    known = sorted(
+        key for key, value in profile["limits"].items()
+        if value is not None and key not in not_applicable
+    )
+    unknown = sorted(
+        key
+        for key in SCHEMA["$defs"]["limits"]["properties"]
+        if key not in not_applicable and profile["limits"].get(key) is None
+    )
+    stackup = profile["construction"]["stackup"]
+    if stackup is None:
+        unknown.append("construction.stackup")
+    else:
+        known.append("construction.stackup")
+    return {
+        "known": sorted(known),
+        "unknown": sorted(unknown),
+        "not_applicable": sorted(not_applicable),
+        "applicable": sorted(
+            (set(SCHEMA["$defs"]["limits"]["properties"]) - not_applicable)
+            | {"construction.stackup"}
+        ),
+    }
 
 
 def conflicts(required, build, layers):
@@ -137,19 +178,31 @@ def conflicts(required, build, layers):
 def resolve(board, limits):
     """Keep supplier limits independent of current KiCad settings and previous suppliers."""
     prefs = board["recommended"]
-    hard = {key: max(value, board["required"][key]) for key, value in limits.items()}
-    ring = hard["min_annular_ring_mm"]
-    drill = max(hard["min_drill_mm"], prefs["via_drill_mm"])
-    hard["min_via_diameter_mm"] = max(
-        hard["min_via_diameter_mm"], round(hard["min_drill_mm"] + 2 * ring, 6)
+    hard = {
+        key: max(value, board["required"].get(key, 0))
+        for key, value in limits.items()
+        if value is not None
+    }
+    ring = hard.get("min_annular_ring_mm")
+    drill_limit = hard.get("min_drill_mm")
+    drill = max(drill_limit or 0, prefs["via_drill_mm"])
+    if "min_via_diameter_mm" in hard and ring is not None and drill_limit is not None:
+        hard["min_via_diameter_mm"] = max(
+            hard["min_via_diameter_mm"], round(drill_limit + 2 * ring, 6)
+        )
+    via_diameter = max(
+        hard.get("min_via_diameter_mm", 0),
+        prefs["via_diameter_mm"],
+        round(drill + 2 * (ring or 0), 6),
     )
     routing = {
-        "track_width": max(hard["min_track_width_mm"], prefs["track_width_mm"]),
+        "track_width": max(hard.get("min_track_width_mm", 0), prefs["track_width_mm"]),
         "via_drill": drill,
-        "via_diameter": max(
-            hard["min_via_diameter_mm"], prefs["via_diameter_mm"], round(drill + 2 * ring, 6)
+        "via_diameter": via_diameter,
+        # Preserve the board's preference when the supplier has no known clearance.
+        "clearance": max(
+            hard.get("min_clearance_mm", 0),
+            board["required"].get("min_clearance_mm", 0),
         ),
-        # KiCad enforces net-class clearance. Never turn a preference into a hard limit.
-        "clearance": hard["min_clearance_mm"],
     }
     return hard, routing

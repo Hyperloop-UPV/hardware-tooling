@@ -49,6 +49,9 @@ def parser() -> argparse.ArgumentParser:
     init = actions.add_parser("init", help="save board defaults for the current layer count")
     init.add_argument("--from", type=Path, dest="overrides", help="partial board JSON overrides")
     init.add_argument("--dry-run", action="store_true")
+    adopt = actions.add_parser("adopt", help="copy supported native KiCad constraints into board.json")
+    adopt.add_argument("--dry-run", action="store_true")
+    adopt.add_argument("--replace-settings", action="store_true")
     compare = actions.add_parser("compare", help="compare proposed profiles to the saved design")
     compare.add_argument("files", nargs="+", type=Path, help="bundled IDs or JSON files")
     compare.add_argument("--drc", action="store_true", help="run KiCad on disposable copies")
@@ -60,6 +63,8 @@ def parser() -> argparse.ArgumentParser:
     )
     apply.add_argument("--allow-drc-errors", action="store_true", help="allow unfinished layout")
     actions.add_parser("check", help="verify saved profile inputs and managed KiCad settings")
+    deselect = actions.add_parser("deselect", help="remove supplier selection without changing KiCad")
+    deselect.add_argument("--dry-run", action="store_true")
     for kind in ("symbol", "footprint"):
         assets = commands.add_parser(kind, help=f"find installed KiCad {kind}s")
         find = assets.add_subparsers(dest="action", required=True).add_parser("search")
@@ -268,6 +273,10 @@ def profile_command(args):
     root = board.repository(args.directory)
     if args.action == "init":
         return profile_ops.init(root, path(args.overrides), dry_run=args.dry_run)
+    if args.action == "adopt":
+        return profile_ops.adopt(
+            root, dry_run=args.dry_run, replace_settings=args.replace_settings
+        )
     if args.action == "compare":
         results = {}
         for file in args.files:
@@ -287,6 +296,8 @@ def profile_command(args):
             replace_settings=args.replace_settings,
             allow_drc_errors=args.allow_drc_errors,
         )
+    if args.action == "deselect":
+        return profile_ops.deselect(root, dry_run=args.dry_run)
     return profile_ops.evaluate(root)
 
 

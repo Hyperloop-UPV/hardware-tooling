@@ -56,7 +56,6 @@ class InputTests(unittest.TestCase):
             lambda p: p["sources"][0].update(retrieved="2026-02-31"),
             lambda p: p["limits"].update(min_drill_mm=0),
             lambda p: p["limits"].update(min_drill_mils=20),
-            lambda p: p["limits"].pop("min_track_width_mm"),
             lambda p: p["construction"].update(layers=4),
             lambda p: p["construction"].update(tolerance_mm=1.6),
             lambda p: p["construction"]["stackup"].update(mask_mm=0.4),
@@ -213,6 +212,77 @@ class ProfileTests(unittest.TestCase):
         self.local.write_text(json.dumps(data))
         self.invoke("apply", self.file.name, status=2)
 
+    def test_partial_profile_adopts_known_rules_but_is_not_fabrication_authority(self):
+        self.invoke("init")
+        partial = supplier()
+        partial["limits"].pop("min_track_width_mm")
+        for field in ("min_drill_mm", "min_annular_ring_mm", "min_via_diameter_mm"):
+            partial["limits"][field] = None
+        partial["not_applicable"] = [
+            "min_drill_mm",
+            "min_annular_ring_mm",
+            "min_via_diameter_mm",
+        ]
+        partial["construction"]["stackup"] = None
+        self.file.write_text(json.dumps(partial))
+        compared = self.invoke(
+            "compare", self.file.name, status=1
+        )["candidates"][self.file.name]
+        self.assertIn("min_track_width_mm", compared["unknown_fields"])
+        self.assertIn("min_drill_mm", compared["not_applicable_fields"])
+        self.assertIn("min_track_width_mm", compared["applicable_fields"])
+        self.assertIn("construction.stackup", compared["unknown_fields"])
+        self.assertIn("construction.stackup", compared["applicable_fields"])
+        self.assertFalse(compared["ok"])
+        applied = self.invoke("apply", self.file.name, status=1)
+        self.assertIn("partial settings", applied["action"])
+        self.assertFalse(ops.saved_status(self.root)["ok"])
+        self.assertTrue(self.snapshot.is_file())
+
+    def test_adopt_is_idempotent_and_deselect_does_not_change_kicad(self):
+        preview = self.invoke("adopt", "--dry-run")
+        self.assertEqual(preview["action"], "would adopt")
+        self.assertIn("Default.diff_pair_gap", preview["unmapped"])
+        self.assertFalse(self.local.exists())
+        self.invoke("adopt")
+        adopted = fab.read(self.local)
+        self.assertEqual(adopted["required"]["min_track_width_mm"], 0.2)
+        self.assertEqual(adopted["recommended"]["track_width_mm"], 0.2)
+        self.assertEqual(self.invoke("adopt")["action"], "unchanged")
+        self.invoke("apply", self.file.name)
+        before_deselect = {path: path.read_bytes() for path in (self.pro, self.pcb, self.dru)}
+        self.invoke("deselect", "--dry-run")
+        self.invoke("deselect")
+        self.assertFalse(self.snapshot.exists())
+        self.assertNotIn("applied", fab.read(self.local))
+        self.assertEqual(
+            {path: path.read_bytes() for path in (self.pro, self.pcb, self.dru)},
+            before_deselect,
+        )
+        self.assertEqual(
+            ops.saved_status(self.root)["status"],
+            "No supplier selected; manufacturing settings unchecked",
+        )
+
+    def test_stronger_native_rules_are_retained_without_replace_override(self):
+        project = fab.read(self.pro)
+        project["board"]["design_settings"]["rules"]["min_track_width"] = 0.4
+        self.pro.write_text(json.dumps(project))
+        self.invoke("init")
+        result = self.invoke("apply", self.file.name)
+        self.assertFalse(result["requires_replace_settings"])
+        self.assertEqual(fab.read(self.pro)["board"]["design_settings"]["rules"]["min_track_width"], 0.4)
+
+    def test_adoption_requires_explicit_replace_when_board_requirements_differ(self):
+        self.invoke("adopt")
+        data = fab.read(self.local)
+        data["required"]["min_track_width_mm"] = 0.5
+        self.local.write_text(json.dumps(data))
+        blocked = self.invoke("adopt")
+        self.assertTrue(blocked["requires_replace_settings"])
+        self.invoke("adopt", "--replace-settings")
+        self.assertEqual(fab.read(self.local)["required"]["min_track_width_mm"], 0.2)
+
     def test_bundled_profiles_and_independent_comparisons(self):
         # Also validate every profile shipped in the wheel.
         fab.catalogue()
@@ -283,9 +353,7 @@ class ProfileTests(unittest.TestCase):
         self.invoke("init")
         before = self.state()
         for candidate in (
-            dict(supplier(), unknowns=["Missing clearance basis"]),
             supplier(4),
-            dict(supplier(), construction=dict(supplier()["construction"], stackup=None)),
         ):
             self.file.write_text(json.dumps(candidate))
             self.invoke(

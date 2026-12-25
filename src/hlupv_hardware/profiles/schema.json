@@ -7,34 +7,40 @@
     "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "dimension": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
     "layers": {"enum": [2, 4, 6]},
+    "limit": {
+      "oneOf": [
+        {"$ref": "#/$defs/dimension"},
+        {"type": "null"}
+      ]
+    },
     "limits": {
       "type": "object",
       "properties": {
-        "min_track_width_mm": {"$ref": "#/$defs/dimension"},
-        "min_clearance_mm": {"$ref": "#/$defs/dimension"},
-        "min_copper_edge_clearance_mm": {"$ref": "#/$defs/dimension"},
-        "min_hole_clearance_mm": {"$ref": "#/$defs/dimension"},
-        "min_hole_to_hole_mm": {"$ref": "#/$defs/dimension"},
-        "min_drill_mm": {"$ref": "#/$defs/dimension"},
-        "min_annular_ring_mm": {"$ref": "#/$defs/dimension"},
-        "min_via_diameter_mm": {"$ref": "#/$defs/dimension"}
-      },
-      "required": [
-        "min_track_width_mm", "min_clearance_mm", "min_copper_edge_clearance_mm",
-        "min_hole_clearance_mm", "min_hole_to_hole_mm", "min_drill_mm",
-        "min_annular_ring_mm", "min_via_diameter_mm"
-      ]
+        "min_track_width_mm": {"$ref": "#/$defs/limit"},
+        "min_clearance_mm": {"$ref": "#/$defs/limit"},
+        "min_copper_edge_clearance_mm": {"$ref": "#/$defs/limit"},
+        "min_hole_clearance_mm": {"$ref": "#/$defs/limit"},
+        "min_hole_to_hole_mm": {"$ref": "#/$defs/limit"},
+        "min_drill_mm": {"$ref": "#/$defs/limit"},
+        "min_annular_ring_mm": {"$ref": "#/$defs/limit"},
+        "min_via_diameter_mm": {"$ref": "#/$defs/limit"}
+      }
     },
     "board": {
       "type": "object",
       "additionalProperties": false,
       "required": ["schema_version", "required", "recommended"],
       "properties": {
-        "schema_version": {"const": 1},
+        "schema_version": {"const": 2},
         "required": {
           "$ref": "#/$defs/limits",
           "unevaluatedProperties": false,
-          "required": ["layers"],
+          "required": [
+            "layers", "min_track_width_mm", "min_clearance_mm",
+            "min_copper_edge_clearance_mm", "min_hole_clearance_mm",
+            "min_hole_to_hole_mm", "min_drill_mm", "min_annular_ring_mm",
+            "min_via_diameter_mm"
+          ],
           "properties": {
             "layers": {"$ref": "#/$defs/layers"},
             "min_thickness_mm": {"$ref": "#/$defs/dimension"},
@@ -71,13 +77,25 @@
       "additionalProperties": false,
       "required": ["schema_version", "id", "manufacturer", "service", "construction", "limits", "sources"],
       "properties": {
-        "schema_version": {"const": 1},
+        "schema_version": {"const": 2},
         "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
         "manufacturer": {"$ref": "#/$defs/text"},
         "service": {"$ref": "#/$defs/text"},
         "sponsorship": {"type": "string"},
         "notes": {"type": "string"},
         "unknowns": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "not_applicable": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "min_track_width_mm", "min_clearance_mm",
+              "min_copper_edge_clearance_mm", "min_hole_clearance_mm",
+              "min_hole_to_hole_mm", "min_drill_mm",
+              "min_annular_ring_mm", "min_via_diameter_mm"
+            ]
+          }
+        },
         "limits": {"$ref": "#/$defs/limits", "unevaluatedProperties": false},
         "construction": {
           "type": "object",
