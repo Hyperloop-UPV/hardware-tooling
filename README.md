@@ -57,6 +57,9 @@ the authoring workspace can be missing. Pick your next step:
 | Start a board from the team template | [Initialize a new design](#initialize-a-new-design) |
 | Create components or use shared drafts | [Set up component authoring](#work-on-components) |
 
+Four role-based native and `hw` walkthroughs, offline handoff notes and the
+branch policy are in [Native hardware workflows](docs/native-workflows.md).
+
 ### Open a board
 
 Clone the board using your normal Git client. In the board folder, switch
