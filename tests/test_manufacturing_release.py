@@ -61,6 +61,7 @@ class Fabrication(unittest.TestCase):
             manifest = {
                 "release_id": tag,
                 "repository": repository,
+                "supplier_configuration": {"surface_finish": "ENIG"},
                 "fabrication": {"first_release": tag, "plots": plots, "construction": construction},
                 "assets": {package.name: hashlib.sha256(downloaded).hexdigest()},
             }
@@ -74,22 +75,34 @@ class Fabrication(unittest.TestCase):
                 download = [json.dumps(previous), json.dumps(manifest), downloaded]
                 request.side_effect = download
                 first = manufacturing_release.reuse_fabrication(
-                    tag, package, plots, construction, "token"
+                    tag, package, plots, construction, {"surface_finish": "ENIG"}, "token"
                 )
                 self.assertEqual(first, tag)
                 self.assertEqual(package.read_bytes(), downloaded)
                 request.side_effect = download
                 with self.assertRaisesRegex(HardwareError, "next PCB revision"):
-                    manufacturing_release.reuse_fabrication(tag, package, {}, construction, "token")
+                    manufacturing_release.reuse_fabrication(
+                        tag, package, {}, construction, {"surface_finish": "ENIG"}, "token"
+                    )
+                request.side_effect = download
+                with self.assertRaisesRegex(HardwareError, "supplier configuration changed"):
+                    manufacturing_release.reuse_fabrication(
+                        tag,
+                        package,
+                        plots,
+                        construction,
+                        {"surface_finish": "HASL"},
+                        "token",
+                    )
                 request.side_effect = [*download[:2], b"different contents"]
                 with self.assertRaisesRegex(HardwareError, "digest differs"):
                     manufacturing_release.reuse_fabrication(
-                        tag, package, plots, construction, "token"
+                        tag, package, plots, construction, {"surface_finish": "ENIG"}, "token"
                     )
                 request.side_effect = [json.dumps(previous | {"immutable": False})]
                 with self.assertRaisesRegex(HardwareError, "Expected immutable"):
                     manufacturing_release.reuse_fabrication(
-                        tag, package, plots, construction, "token"
+                        tag, package, plots, construction, {"surface_finish": "ENIG"}, "token"
                     )
                 self.assertEqual(package.read_bytes(), downloaded)
 
@@ -168,3 +181,93 @@ class ReviewedMain(unittest.TestCase):
             ]
             with self.assertRaisesRegex(HardwareError, "verified-parts.yml"):
                 manufacturing_release.require_reviewed_main(sha, "token")
+
+
+class AtomicStage(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "board"
+        self.root.mkdir()
+        (self.root / "design").mkdir()
+        (self.root / "manufacturing").mkdir()
+        (self.root / "manufacturing/board.json").write_text("{}")
+        (self.root / "manufacturing/manufacturer.json").write_text("{}")
+        self.project = self.root / "design/TEST-01.kicad_pro"
+        self.output = Path(scratch.name) / "candidate"
+        self.record = {
+            "ok": True,
+            "template_missing_outline": False,
+            "library_commit": "a" * 40,
+            "checks": {"manufacturing": {"profile": "real-supplier"}, "kicad": "10.0.6"},
+            "drawings": {"files": {"schematic.pdf": "b" * 64}},
+            "variants": {"prototype": {"files": {"bom.csv": "c" * 64}}},
+        }
+        self.manufacturer = {
+            "id": "real-supplier",
+            "configuration": {"surface_finish": "ENIG"},
+            "construction": {"layers": 2},
+        }
+
+    def _mocks(self, archive_git):
+        def fake_git(root, *args, **kwargs):
+            output = next((arg.removeprefix("--output=") for arg in args if str(arg).startswith("--output=")), None)
+            if output:
+                Path(output).parent.mkdir(parents=True, exist_ok=True)
+                Path(output).write_bytes(b"source archive")
+            return ""
+
+        return (
+            patch.object(manufacturing_release.board, "project", return_value=(self.project, {})),
+            patch.object(manufacturing_release.fabrication, "identity", return_value=("TEST-01", "A")),
+            patch.object(manufacturing_release, "review", return_value=self.record),
+            patch.object(manufacturing_release.manufacturing, "load", return_value=self.manufacturer),
+            patch.object(manufacturing_release.fabrication, "archive", side_effect=archive_git),
+            patch.object(manufacturing_release, "git", side_effect=fake_git),
+        )
+
+    def test_candidate_is_atomic_and_retryable_after_late_failure(self):
+        def make_package(root, path):
+            path.write_bytes(b"fabrication bytes")
+            return {"TEST-01-F_Cu.gbr": "d" * 64}
+
+        context = self._mocks(make_package)
+        with context[0], context[1], context[2], context[3], context[4], context[5]:
+            manifest, record = manufacturing_release.stage(
+                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+            )
+        self.assertTrue(self.output.is_dir())
+        self.assertEqual(manifest["supplier_configuration"], self.manufacturer["configuration"])
+        self.assertEqual(manifest["variants"]["prototype"], self.record["variants"]["prototype"]["files"])
+        self.assertTrue((self.output / manufacturing_release.MANIFEST).is_file())
+        self.assertEqual(record, self.record)
+        with self.assertRaisesRegex(HardwareError, "already exists"):
+            with context[0], context[1], context[2], context[3], context[4], context[5]:
+                manufacturing_release.stage(
+                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                )
+
+    def test_failed_stage_leaves_no_candidate_and_same_path_can_retry(self):
+        calls = 0
+
+        def fail_once(root, path):
+            nonlocal calls
+            calls += 1
+            path.write_bytes(b"partial candidate")
+            if calls == 1:
+                raise HardwareError("simulated export failure")
+            return {"TEST-01-F_Cu.gbr": "d" * 64}
+
+        context = self._mocks(fail_once)
+        with context[0], context[1], context[2], context[3], context[4], context[5]:
+            with self.assertRaisesRegex(HardwareError, "simulated export failure"):
+                manufacturing_release.stage(
+                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                )
+            self.assertFalse(self.output.exists())
+            self.assertEqual(list(self.output.parent.glob(".manufacturing-stage-*")), [])
+            manifest, _ = manufacturing_release.stage(
+                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+            )
+        self.assertTrue((self.output / manufacturing_release.MANIFEST).is_file())
+        self.assertEqual(manifest["release_id"], "TEST-01-A-01")

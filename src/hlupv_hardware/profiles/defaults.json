@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "required": {
     "layers": 2,
     "min_track_width_mm": 0.2,

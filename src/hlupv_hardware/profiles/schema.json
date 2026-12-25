@@ -31,7 +31,7 @@
       "additionalProperties": false,
       "required": ["schema_version", "required", "recommended"],
       "properties": {
-        "schema_version": {"const": 2},
+        "schema_version": {"const": 3},
         "required": {
           "$ref": "#/$defs/limits",
           "unevaluatedProperties": false,
@@ -75,9 +75,12 @@
     "manufacturer": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["schema_version", "id", "manufacturer", "service", "construction", "limits", "sources"],
+      "required": [
+        "schema_version", "id", "manufacturer", "service", "construction",
+        "limits", "configuration", "sources"
+      ],
       "properties": {
-        "schema_version": {"const": 2},
+        "schema_version": {"const": 3},
         "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
         "manufacturer": {"$ref": "#/$defs/text"},
         "service": {"$ref": "#/$defs/text"},
@@ -94,6 +97,25 @@
               "min_hole_to_hole_mm", "min_drill_mm",
               "min_annular_ring_mm", "min_via_diameter_mm"
             ]
+          }
+        },
+        "configuration": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "base_material": {"$ref": "#/$defs/text"},
+            "surface_finish": {"$ref": "#/$defs/text"},
+            "outer_copper": {"$ref": "#/$defs/text"},
+            "inner_copper": {"$ref": "#/$defs/text"},
+            "solder_mask": {"$ref": "#/$defs/text"},
+            "silkscreen": {"$ref": "#/$defs/text"},
+            "panelization": {"$ref": "#/$defs/text"},
+            "impedance_control": {"$ref": "#/$defs/text"},
+            "other_physical_options": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/text"}
+            }
           }
         },
         "limits": {"$ref": "#/$defs/limits", "unevaluatedProperties": false},

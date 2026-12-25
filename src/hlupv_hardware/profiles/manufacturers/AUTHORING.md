@@ -32,7 +32,7 @@ structure. Never use example dimensions to fill gaps in supplier data.
    masks sum to a value inside the quoted tolerance. Confirm electrical
    data at the relevant frequency.
 6. Put explanatory unresolved issues in `unknowns`. Every supported `limits`
-   key is required by schema version 2: use a positive number only when the
+   key is required by schema version 3: use a positive number only when the
    value is sourced, otherwise use `null`. List a key in `not_applicable` only
    when the specified service/process genuinely does not use that feature;
    the corresponding limit must still be `null`. A missing applicable limit
@@ -40,6 +40,10 @@ structure. Never use example dimensions to fill gaps in supplier data.
    if it cannot be established; that also blocks qualification. For
    unsupported features such as microvias, sequential lamination or
    asymmetric masks, obtain engineering review before extending the model.
+   Record the selected physical `configuration` (material, finish, copper,
+   mask, panelization, impedance options and other order-relevant settings)
+   from the same service evidence. Do not put quantities or purchase-order
+   information here.
 7. Run `hw profile validate draft.json`. Check the reported gaps, then have
    another engineer compare the draft with the cited specifications and
    confirm sponsorship terms. Validation cannot verify source accuracy.

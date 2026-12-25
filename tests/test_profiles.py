@@ -46,6 +46,8 @@ class InputTests(unittest.TestCase):
         Draft202012Validator.check_schema(fab.SCHEMA)
         for file in ("defaults.json", "example.json"):
             self.assertTrue(ops.validate(fab.PROFILES / file)["ok"])
+        self.assertEqual(fab.read(fab.PROFILES / "example.json")["schema_version"], 3)
+        self.assertIn("surface_finish", fab.read(fab.PROFILES / "example.json")["configuration"])
         for layers in (2, 4, 6):
             fab.validate(supplier(layers), "manufacturer")
 
@@ -53,6 +55,8 @@ class InputTests(unittest.TestCase):
         for change in (
             lambda p: p.update(schema_version=9),
             lambda p: p.update(sources=[]),
+            lambda p: p.pop("configuration"),
+            lambda p: p["configuration"].update(unknown_physical_option="value"),
             lambda p: p["sources"][0].update(retrieved="2026-02-31"),
             lambda p: p["limits"].update(min_drill_mm=0),
             lambda p: p["limits"].update(min_drill_mils=20),

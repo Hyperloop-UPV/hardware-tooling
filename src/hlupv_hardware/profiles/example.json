@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "example-2l",
   "manufacturer": "Synthetic example — never order",
   "service": "Demonstration only",
@@ -24,6 +24,16 @@
     "min_drill_mm": 0.25,
     "min_annular_ring_mm": 0.125,
     "min_via_diameter_mm": 0.5
+  },
+  "configuration": {
+    "base_material": "Synthetic FR-4 example",
+    "surface_finish": "synthetic example",
+    "outer_copper": "synthetic example",
+    "inner_copper": "not applicable: two-layer example",
+    "solder_mask": "synthetic example",
+    "silkscreen": "synthetic example",
+    "panelization": "individual boards",
+    "impedance_control": "not specified in synthetic example"
   },
   "sponsorship": "Example only: check sponsor artwork manually.",
   "sources": [

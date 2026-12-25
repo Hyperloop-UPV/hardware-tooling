@@ -85,7 +85,9 @@ different review procedures.
 ## Combine the inputs
 
 Compare values only when their scope, units and measurement definitions agree.
-Schema version 2 supports eight global minima for conventional through-hole designs.
+Schema version 3 supports eight global minima for conventional through-hole
+designs and records the selected supplier configuration separately from
+capability limits.
 Use the strictest applicable value across layers for each global rule.
 
 1. Take the larger minimum for each rule. Require matching copper layer counts.

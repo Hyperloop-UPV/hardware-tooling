@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -53,7 +54,7 @@ def _digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def reuse_fabrication(tag, package, plots, construction, token):
+def reuse_fabrication(tag, package, plots, construction, supplier_configuration, token):
     """Keep the original bare-board archive when only the assembly revision advances."""
     try:
         previous = json.loads(github_repository(f"releases/tags/{tag}", token))
@@ -78,14 +79,21 @@ def reuse_fabrication(tag, package, plots, construction, token):
     if (
         plots != manifest["fabrication"]["plots"]
         or construction != manifest["fabrication"]["construction"]
+        or supplier_configuration != manifest.get("supplier_configuration")
     ):
         raise HardwareError(
-            "Fabrication plots or construction changed. Set the next PCB revision and release 01."
+            "Fabrication plots, construction or supplier configuration changed. "
+            "Set the next PCB revision and release 01."
         )
     original = download(package.name)
     if hashlib.sha256(original).hexdigest() != manifest["assets"][package.name]:
         raise HardwareError(f"Fabrication archive digest differs from the manifest in {tag}.")
-    package.write_bytes(original)
+    temporary = package.with_name(f".{package.name}.reuse")
+    try:
+        temporary.write_bytes(original)
+        temporary.replace(package)
+    finally:
+        temporary.unlink(missing_ok=True)
     return manifest["fabrication"]["first_release"]
 
 
@@ -98,67 +106,92 @@ def stage(
     design, pcb_revision = fabrication.identity(project, settings)
     pcb_id = f"{design}-{pcb_revision}"
     release_id = f"{pcb_id}-{assembly_revision}"
-    work = output.parent / "release-review"
-    record = review(root, work, repository, sha, tooling_sha)
-    if not record["ok"] or record["template_missing_outline"]:
-        raise HardwareError("Resolve board review errors before staging a release.")
-    profile = record["checks"].get("manufacturing", {})
-    if not profile.get("profile"):
-        raise HardwareError("Adopt a validated manufacturing profile before staging a release.")
-    manufacturer = manufacturing.load(root / "manufacturing/manufacturer.json", "manufacturer")
-    if publish and manufacturer["id"] == "example-2l":
-        raise HardwareError("The bundled synthetic supplier is only for preview.")
+    if output.exists():
+        raise HardwareError(f"Release candidate already exists at {output}; use a fresh path.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".manufacturing-stage-", dir=output.parent) as temp:
+        staging = Path(temp) / "candidate"
+        work = Path(temp) / "review"
+        record = review(root, work, repository, sha, tooling_sha)
+        if not record["ok"] or record["template_missing_outline"]:
+            raise HardwareError("Resolve board review errors before staging a release.")
+        profile = record["checks"].get("manufacturing", {})
+        if not profile.get("profile"):
+            raise HardwareError("Adopt a validated manufacturing profile before staging a release.")
+        manufacturer = manufacturing.load(root / "manufacturing/manufacturer.json", "manufacturer")
+        if publish and manufacturer["id"] == "example-2l":
+            raise HardwareError("The bundled synthetic supplier is only for preview.")
 
-    output.mkdir()
-    package = output / f"{pcb_id}-fabrication.zip"
-    plots = fabrication.archive(root, package)
-    construction = manufacturer["construction"]
-    first_release = release_id
-    if assembly_revision != "01":
-        previous = f"{pcb_id}-{int(assembly_revision) - 1:02d}"
-        first_release = reuse_fabrication(previous, package, plots, construction, token)
+        staging.mkdir()
+        package = staging / f"{pcb_id}-fabrication.zip"
+        plots = fabrication.archive(root, package)
+        construction = manufacturer["construction"]
+        first_release = release_id
+        if assembly_revision != "01":
+            previous = f"{pcb_id}-{int(assembly_revision) - 1:02d}"
+            first_release = reuse_fabrication(
+                previous,
+                package,
+                plots,
+                construction,
+                manufacturer["configuration"],
+                token,
+            )
 
-    git(root, "archive", sha, "--format=zip", f"--output={work / 'board-source.zip'}", timeout=120)
-    library = root / "design/ecad-library"
-    git(
-        library,
-        "archive",
-        record["library_commit"],
-        "--format=zip",
-        f"--output={work / 'ecad-library-source.zip'}",
-        timeout=120,
-    )
-    dossier = output / f"{release_id}-dossier.zip"
-    with ZipFile(dossier, "w", ZIP_DEFLATED) as bundle:
-        for path in sorted(work.rglob("*")):
-            if path.is_file():
-                bundle.write(path, path.relative_to(work).as_posix())
-        for name in ("board.json", "manufacturer.json"):
-            path = root / "manufacturing" / name
-            bundle.write(path, path.relative_to(root).as_posix())
-    manifest = {
-        "schema_version": 1,
-        "release_id": release_id,
-        "repository": repository,
-        "design_id": design,
-        "pcb_revision": pcb_revision,
-        "assembly_revision": assembly_revision,
-        "board_commit": sha,
-        "tooling_commit": tooling_sha,
-        "library_commit": record["library_commit"],
-        "kicad_version": record["checks"]["kicad"],
-        "manufacturer_profile": manufacturer["id"],
-        "base": record["drawings"]["files"],
-        "variants": {name: item["files"] for name, item in record["variants"].items()},
-        "fabrication": {
-            "first_release": first_release,
-            "archive": package.name,
-            "plots": plots,
-            "construction": construction,
-        },
-        "assets": {path.name: _digest(path) for path in (package, dossier)},
-    }
-    (output / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        git(
+            root,
+            "archive",
+            sha,
+            "--format=zip",
+            f"--output={work / 'board-source.zip'}",
+            timeout=120,
+        )
+        library = root / "design/ecad-library"
+        git(
+            library,
+            "archive",
+            record["library_commit"],
+            "--format=zip",
+            f"--output={work / 'ecad-library-source.zip'}",
+            timeout=120,
+        )
+        dossier = staging / f"{release_id}-dossier.zip"
+        with ZipFile(dossier, "w", ZIP_DEFLATED) as bundle:
+            for path in sorted(work.rglob("*")):
+                if path.is_file():
+                    bundle.write(path, path.relative_to(work).as_posix())
+            for name in ("board.json", "manufacturer.json"):
+                path = root / "manufacturing" / name
+                bundle.write(path, path.relative_to(root).as_posix())
+        manifest = {
+            "schema_version": 1,
+            "release_id": release_id,
+            "repository": repository,
+            "design_id": design,
+            "pcb_revision": pcb_revision,
+            "assembly_revision": assembly_revision,
+            "board_commit": sha,
+            "tooling_commit": tooling_sha,
+            "library_commit": record["library_commit"],
+            "kicad_version": record["checks"]["kicad"],
+            "manufacturer_profile": manufacturer["id"],
+            "supplier_configuration": manufacturer["configuration"],
+            "base": record["drawings"]["files"],
+            "variants": {name: item["files"] for name, item in record["variants"].items()},
+            "fabrication": {
+                "first_release": first_release,
+                "archive": package.name,
+                "plots": plots,
+                "construction": construction,
+            },
+            "assets": {path.name: _digest(path) for path in (package, dossier)},
+        }
+        (staging / MANIFEST).write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        if output.exists():
+            raise HardwareError(f"Release candidate appeared at {output} during staging.")
+        staging.replace(output)
     return manifest, record
 
 
