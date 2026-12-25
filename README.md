@@ -425,8 +425,25 @@ branch also updates its PR.
 `submit` requires an authenticated GitHub CLI and opens or reuses an
 independent PR per part. `--draft` marks a newly created PR as a draft; an
 existing PR is left unchanged. `-m` applies when creating a new snapshot.
-Promotion of board-local drafts to released identities is a separate workflow
-and is not performed by `library sync`.
+
+After publication, advance the shared-library pin without disturbing other
+pending snapshots:
+
+```sh
+hw library update v1.2.3 --dry-run
+hw library update v1.2.3
+git diff --cached
+```
+
+This verifies the release evidence and stages only the submodule pin. Drafts
+remain board-local, including any parts not yet released. To promote one
+released part, update only that symbol from the library in KiCad while
+preserving its reference and instance fields; update its PCB footprint from
+the released footprint while preserving placement and routing. Run `hw check`
+and `hw export`, inspect the diff, then `hw library remove <part>` to delete
+that part's local snapshot. The remove guard confirms no schematic or PCB
+instance still uses the local draft library identity. Repeat per part; do not
+globally replace pending components.
 
 ## Develop design blocks
 

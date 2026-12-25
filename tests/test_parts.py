@@ -641,11 +641,55 @@ class DraftWorkflow(unittest.TestCase):
         self.hw("library", "add", self.a)
         design = self.board / "design/Board.kicad_sch"
         design.write_text(
-            f'(kicad_sch (symbol (property "Part ID" "{self.a.split("@")[0]}") '
+            f'(kicad_sch (symbol (lib_id "HLUPV_Drafts:{self.a.split("@")[0]}_R1") '
+            f'(property "Part ID" "{self.a.split("@")[0]}") '
             '(property "Part Revision" "1")))\n'
         )
         with self.assertRaisesRegex(HardwareError, "still placed"):
             self.hw("library", "remove", self.a)
+        design.write_text(
+            design.read_text().replace("HLUPV_Drafts:", "HLUPV_Parts:")
+        )
+        self.hw("library", "remove", self.a)
+        self.assertEqual(drafts.dependencies(self.board), [])
+
+    def test_release_update_keeps_pending_board_local_draft_unchanged(self):
+        self.hw("library", "add", self.a, self.b)
+        git(self.board, "add", "design/drafts")
+        git(self.board, "commit", "-m", "board-local draft snapshots")
+        git(self.author, "add", "parts", "symbols", "footprints")
+        git(self.author, "commit", "-m", "publish first draft")
+        target = git(self.author, "rev-parse", "HEAD")
+        git(self.author, "tag", "v1.0.0")
+        assets = {
+            path.relative_to(self.board): path.read_bytes()
+            for path in (self.board / "design/drafts").rglob("*")
+            if path.is_file()
+        }
+
+        def local(root, *args, **kwargs):
+            if args[:2] == ("fetch", "--no-tags") and args[2] == library.REMOTE:
+                return git(root, "fetch", "--no-tags", str(self.author), *args[3:], **kwargs)
+            return git(root, *args, **kwargs)
+
+        manifest = {"release_tag": "v1.0.0", "source_commit": target}
+        with (
+            patch.object(library, "published", return_value=manifest),
+            patch.object(library, "git", local),
+        ):
+            result = self.hw("library", "update", "v1.0.0")
+        self.assertEqual(set(result["drafts"]), {self.a, self.b})
+        self.assertEqual(git(self.sub, "rev-parse", "HEAD"), target)
+        self.assertIn(f"160000 {target} 0\t{library.LIBRARY}", git(self.board, "ls-files", "--stage", "--", library.LIBRARY))
+        self.assertEqual(
+            {
+                path.relative_to(self.board): path.read_bytes()
+                for path in (self.board / "design/drafts").rglob("*")
+                if path.is_file()
+            },
+            assets,
+        )
+        self.assertIn("manually in KiCad", result["promotion"])
 
     def test_refresh_replaces_the_selected_board_local_snapshot(self):
         self.hw("library", "add", self.a)

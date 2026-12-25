@@ -85,6 +85,9 @@ def parser() -> argparse.ArgumentParser:
         edit = actions.add_parser(action, help=help_text)
         edit.add_argument("parts", nargs="+")
         edit.add_argument("--dry-run", action="store_true")
+    update = actions.add_parser("update", help="stage an attested ECAD release pin")
+    update.add_argument("tag", help="explicit release tag, e.g. v1.2.3")
+    update.add_argument("--dry-run", action="store_true")
     parts = commands.add_parser("part", help="create and review components in ecad-library")
     actions = parts.add_subparsers(dest="action", required=True)
     actions.add_parser("search", help="search catalogue and drafts").add_argument(
@@ -315,6 +318,8 @@ def execute(args: argparse.Namespace) -> dict:
         options = {"workspace": args.workspace, "dry_run": args.dry_run}
         if args.action == "sync":
             return library.sync(root, **options)
+        if args.action == "update":
+            return library.update(root, args.tag, dry_run=args.dry_run)
         return library.edit(
             root,
             args.parts,

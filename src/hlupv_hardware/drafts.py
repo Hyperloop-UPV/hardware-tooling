@@ -165,8 +165,11 @@ def _write_local(root, files, *, replace=False):
         raise HardwareError(f"Could not write board-local draft snapshot: {error}") from error
 
 
-def _draft_is_used(root, part_id, revision):
-    identity = (part_id, str(revision))
+def _draft_is_used(root, record):
+    part_id = record["part_id"]
+    revision = record["revision"]
+    symbol_id = f"HLUPV_Drafts:{part_id}_R{revision}"
+    footprint_id = _draft_footprint_name(record)
     for suffix in (".kicad_sch", ".kicad_pcb"):
         for path in (root / "design").rglob(f"*{suffix}"):
             if path.is_symlink() or path.is_junction():
@@ -177,19 +180,23 @@ def _draft_is_used(root, part_id, revision):
                 raise HardwareError(f"Cannot check draft references in {path}: {error}") from error
             tag = "symbol" if suffix == ".kicad_sch" else "footprint"
             for node in _walk_forms(parsed, tag):
-                props = {
-                    field[1]: field[2]
-                    for field in _direct(node, "property")
-                    if len(field) >= 3
-                }
-                if (props.get("Part ID"), props.get("Part Revision")) == identity:
+                if suffix == ".kicad_sch":
+                    if any(
+                        len(item) >= 2
+                        and item[0] in {sexpdata.Symbol("lib_id"), sexpdata.Symbol("lib_name")}
+                        and item[1] == symbol_id
+                        for item in node[1:]
+                        if isinstance(item, list)
+                    ):
+                        return True
+                elif len(node) >= 2 and node[1] == footprint_id:
                     return True
     return False
 
 
 def _remove_local(root, records):
     for record in records:
-        if _draft_is_used(root, record["part_id"], record["revision"]):
+        if _draft_is_used(root, record):
             raise HardwareError(
                 f"{catalogue.label(record)} is still placed in a schematic or PCB; "
                 "replace/remove the instance before removing its snapshot."
@@ -233,7 +240,7 @@ def edit(root, folder, queries, workspace=None, *, remove=False, refresh=False, 
             removals.append(catalogue.resolve(before, query))
         if dry_run:
             for record in removals:
-                if _draft_is_used(root, record["part_id"], record["revision"]):
+                if _draft_is_used(root, record):
                     raise HardwareError(f"{catalogue.label(record)} is still placed; remove its instances first.")
             return {"action": "would remove board-local draft snapshots",
                     "drafts": [catalogue.label(record) for record in removals]}

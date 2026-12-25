@@ -1,9 +1,10 @@
 """Inspect or restore the board's Git dependency. Approval is checked separately."""
 
+import json
 import re
 from pathlib import Path
 
-from . import catalogue, drafts, workspaces
+from . import catalogue, drafts, review, workspaces
 from .tools import HardwareError, git
 
 LIBRARY = "design/ecad-library"
@@ -112,3 +113,79 @@ def sync(root: Path, *, workspace=None, dry_run: bool = False) -> dict:
     if after["state"] != "matched" or after["dirty"] or after["staged_change"]:
         raise HardwareError("Library changed during sync. Inspect `hw library status`.")
     return {"action": "restored pin; board-local drafts retained", **after}
+
+
+def published(folder: Path, tag: str) -> dict:
+    if not re.fullmatch(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", tag):
+        raise HardwareError("Specify a release tag, e.g. v1.2.3.")
+    remote = git(folder, "ls-remote", "--refs", REMOTE, "refs/tags/" + tag)
+    if not remote:
+        raise HardwareError(f"No published tag {tag}.")
+    commit = remote.split()[0]
+    try:
+        git(folder, "--no-replace-objects", "cat-file", "-e", review.VERIFIER + "^{commit}")
+    except HardwareError:
+        git(
+            folder,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            REMOTE,
+            review.VERIFIER,
+            timeout=180,
+        )
+    evidence = review.verifier(
+        folder,
+        """
+from tools.approval import verify_release
+import json
+manifest = verify_release(Path(sys.argv[1]) / "release", sys.argv[2])
+print(json.dumps(manifest))
+""",
+        commit,
+    )
+    manifest = json.loads(evidence)
+    if manifest["release_tag"] != tag or manifest["source_commit"] != commit:
+        raise HardwareError(f"Release evidence differs from {tag}.")
+    return manifest
+
+
+def update(root: Path, tag: str, *, dry_run: bool = False) -> dict:
+    """Stage an attested library pin while preserving all board-local drafts."""
+    before = ready(root)
+    folder = root / LIBRARY
+    drafts.local_mode(root)
+    if before["state"] != "matched" or before["dirty"]:
+        raise HardwareError("Start with a clean library checkout at the board pin.")
+    if git(folder, "branch", "--show-current"):
+        raise HardwareError("Start with a detached library checkout at the board pin.")
+    if git(folder, "remote", "get-url", "origin") != REMOTE:
+        raise HardwareError("Library origin differs from the shared repository.")
+    if git(root, "status", "--porcelain", "--", "design/drafts"):
+        raise HardwareError("Commit or stash board-local draft changes before updating the pin.")
+
+    manifest = published(folder, tag)
+    target = manifest["source_commit"]
+    result = {
+        "tag": tag,
+        "commit": target,
+        "drafts": before["drafts"],
+        "promotion": "board-local drafts are unchanged; promote released parts manually in KiCad",
+    }
+    if dry_run:
+        return {"action": "verified release; checkout unchanged", **result}
+
+    git(folder, "fetch", "--no-tags", REMOTE, f"refs/tags/{tag}:refs/tags/{tag}", timeout=180)
+    if git(folder, "rev-parse", "refs/tags/" + tag) != target:
+        raise HardwareError("Fetched release tag differs from verified release evidence.")
+    if git(folder, "merge-base", target, before["pin"]) != before["pin"]:
+        raise HardwareError("Expected a verified descendant of the current pin.")
+    if ready(root) != before:
+        raise HardwareError("Board or library changed during release verification. Retry update.")
+    git(folder, "switch", "--detach", target)
+    try:
+        git(root, "add", "--", LIBRARY)
+    except HardwareError:
+        git(folder, "switch", "--detach", before["pin"])
+        raise
+    return {"action": "staged verified dependency; review and commit", **result}
