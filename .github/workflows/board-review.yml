@@ -53,6 +53,7 @@ jobs:
         working-directory: tooling
         env:
           TOOLING_SHA: ${{ job.workflow_sha }}
+          ALLOW_DRAFTS: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main') || (github.event_name == 'push' && github.ref != 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main') }}
         run: uv run --locked python -m ci.board_review run
       - name: Keep reports and exports for review even on design errors
         if: ${{ !cancelled() && steps.drawings.outcome != 'skipped' }}

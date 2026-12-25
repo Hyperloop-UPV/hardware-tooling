@@ -83,5 +83,8 @@ def check(root: Path, *, output: Path | None = None) -> dict:
         "kicad": version,
         **results,
         "library": dependency,
-        "parts": "Approval checked separately by GitHub Verified parts",
+        "parts": {
+            "provisional_drafts": dependency["drafts"],
+            "approval": "checked separately by GitHub Verified parts",
+        },
     }

@@ -35,11 +35,14 @@ def expected_outline(repository, project, data, result, report):
     )
 
 
-def review(root, output, repository, sha, tooling_sha):
+def review(root, output, repository, sha, tooling_sha, *, allow_drafts=False):
     pin = committed_pin(root, sha)
     dependency = library.status(root)
     if dependency["state"] != "matched" or dependency["dirty"] or dependency["staged_change"]:
         raise HardwareError("Expected the clean shared library at the committed pin.")
+    provisional = dependency.get("drafts", [])
+    if provisional and not allow_drafts:
+        raise HardwareError("Strict review cannot contain unresolved board-local drafts.")
     project, data = board.project(root)
     # A new directory outside the PR checkout prevents old or checked-in files being published.
     output.mkdir()
@@ -60,6 +63,7 @@ def review(root, output, repository, sha, tooling_sha):
         "board_commit": sha,
         "tooling_commit": tooling_sha,
         "library_commit": pin,
+        "provisional_drafts": provisional if allow_drafts else [],
         "template_missing_outline": template,
         "checks": result,
         "drawings": drawings,
@@ -98,6 +102,11 @@ def summary(record):
         [
             "",
             f"PDFs, BOM and positions: base design and {len(record['variants'])} named variants.",
+            (
+                "Provisional draft parts are included; this is a WIP review."
+                if record["provisional_drafts"]
+                else "No provisional draft parts."
+            ),
             "Download the review artifact for exports and detailed JSON reports.",
         ]
     )
@@ -116,7 +125,12 @@ def main(action):
     if action != "run" or git(Path.cwd(), "rev-parse", "HEAD") != os.environ["TOOLING_SHA"]:
         raise HardwareError("Expected the reusable workflow's exact tooling commit.")
     record = review(
-        root, workspace / "review", os.environ["GITHUB_REPOSITORY"], sha, os.environ["TOOLING_SHA"]
+        root,
+        workspace / "review",
+        os.environ["GITHUB_REPOSITORY"],
+        sha,
+        os.environ["TOOLING_SHA"],
+        allow_drafts=os.environ.get("ALLOW_DRAFTS", "").casefold() == "true",
     )
     text = summary(record)
     print(text)

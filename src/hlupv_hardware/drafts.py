@@ -81,20 +81,22 @@ def _local_assets(root, workspace, record):
     }
 
     try:
-        symbol = sexpdata.loads(source_assets[symbol_path].decode("utf-8-sig"))
-        symbol_forms = _direct(symbol, "symbol")
-        if len(symbol_forms) != 1:
-            raise ValueError("expected one symbol")
+        symbol_data = source_assets.get(symbol_path)
         draft_footprint = _draft_footprint_name(record) if footprint_path else None
-        for field in _direct(symbol_forms[0], "property"):
-            if len(field) >= 3 and field[1] == "Footprint":
-                field[2] = (
-                    f"HLUPV_DraftFootprints:{draft_footprint}" if draft_footprint else ""
-                )
-                break
-        result[DRAFT_SYMBOLS / symbol_path.name] = (
-            sexpdata.dumps(symbol).replace("\r\n", "\n") + "\n"
-        ).encode()
+        if symbol_data is not None:
+            symbol = sexpdata.loads(symbol_data.decode("utf-8-sig"))
+            symbol_forms = _direct(symbol, "symbol")
+            if len(symbol_forms) != 1:
+                raise ValueError("expected one symbol")
+            for field in _direct(symbol_forms[0], "property"):
+                if len(field) >= 3 and field[1] == "Footprint":
+                    field[2] = (
+                        f"HLUPV_DraftFootprints:{draft_footprint}" if draft_footprint else ""
+                    )
+                    break
+            result[DRAFT_SYMBOLS / symbol_path.name] = (
+                sexpdata.dumps(symbol).replace("\r\n", "\n") + "\n"
+            ).encode()
 
         if footprint_path:
             footprint = sexpdata.loads(source_assets[footprint_path].decode("utf-8-sig"))

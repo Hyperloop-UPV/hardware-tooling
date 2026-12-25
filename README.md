@@ -193,9 +193,12 @@ or an operation that could not complete. Warnings alone return `0`.
 ## Board review automation
 
 The [reusable GitHub Actions workflow](.github/workflows/board-review.yml)
-runs the same checks and PDF exports in a pinned KiCad 10.0.9 environment.
-It requires the board's exact library checkout and a resolved draft list.
-The independent **Verified parts** workflow checks publication and approval.
+runs checks and PDF exports in a pinned KiCad 10.0.9 environment. WIP reviews
+for non-main pull requests and review branches include tracked local drafts
+and label them provisional. Pull requests targeting `main`, merge queues and
+pushes to `main` are strict: unresolved drafts fail. The independent
+**Verified parts** workflow checks release approval and validates provisional
+assets only on non-main pull requests.
 Boards without a manufacturer run all ordinary checks; once a profile is
 selected, a difference between the saved inputs and native settings fails CI.
 

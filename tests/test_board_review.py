@@ -380,3 +380,41 @@ class ReviewPolicy(unittest.TestCase):
         export.assert_called_with(self.root, output=output, variant="Lab")
         with self.assertRaises(FileExistsError):
             board_review.review(self.root, output, "test/board", "commit", "tooling")
+
+    def test_strict_review_rejects_drafts_and_wip_reports_them_as_provisional(self):
+        dependency = {
+            "state": "matched",
+            "dirty": False,
+            "staged_change": False,
+            "drafts": ["HLUPV-DRAFT@1"],
+        }
+        with (
+            patch.object(board_review, "committed_pin", return_value="pin"),
+            patch.object(board_review.library, "status", return_value=dependency),
+            patch.object(
+                board_review.board,
+                "project",
+                return_value=(
+                    Path("Demo"),
+                    {"text_variables": {}, "schematic": {"variants": []}},
+                ),
+            ),
+            patch.object(board_review, "git", return_value=""),
+        ):
+            with self.assertRaisesRegex(HardwareError, "Strict review"):
+                board_review.review(
+                    self.root, self.root / "strict", "test/board", "commit", "tooling"
+                )
+            with (
+                patch.object(checks, "check", return_value={"ok": True}),
+                patch.object(exports, "review_files", return_value={"files": []}),
+            ):
+                record = board_review.review(
+                    self.root,
+                    self.root / "wip",
+                    "test/board",
+                    "commit",
+                    "tooling",
+                    allow_drafts=True,
+                )
+        self.assertEqual(record["provisional_drafts"], ["HLUPV-DRAFT@1"])

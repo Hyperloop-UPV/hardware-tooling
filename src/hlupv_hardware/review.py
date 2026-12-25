@@ -16,7 +16,7 @@ from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "17be8fbd42ce151fa38d4828ccb12ca9d7c62717"
+VERIFIER = "d3cd6f5b18ee38661d33e7886d1daaeb00fdd379"
 
 
 def is_canonical_remote(url):
@@ -137,6 +137,8 @@ def assets(root, record):
         record["footprint"],
         record.get("models", []),
     )
+    if record.get("record_type") == "artifact" and record.get("symbol") is None:
+        paths = (paths[0], *paths[2:])
     for path in paths:
         src = catalogue.safe_path(root, path)
         if not src.is_file():
