@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from . import kicad_assets
 from .passives import Passive, compare, quantity
-from .tools import HardwareError
+from .tools import HardwareError, git
 
 SYMBOLS = Path("symbols/HLUPV_Parts.kicad_symdir")
 FOOTPRINTS = Path("footprints/HLUPV_Footprints.pretty")
@@ -124,6 +124,9 @@ def resolve(items, query):
 def search(root, query):
     results = {}
     incomplete = {}
+    baseline = set(
+        git(root, "ls-tree", "-r", "--name-only", "refs/heads/main", "--", "parts").splitlines()
+    )
     for record in records(root, incomplete=incomplete):
         spec = Passive.from_record(record)
         text = " ".join(
@@ -160,7 +163,31 @@ def search(root, query):
             if token.casefold() not in searchable.casefold():
                 break
         else:
-            results[label(record)] = text
+            results[label(record)] = {
+                "description": record.get("description"),
+                "record_type": record.get("record_type", "part"),
+                "template_type": record.get("template_type"),
+                "footprint": record["footprint"],
+                "purchase_spec": record.get("purchase_spec"),
+                "manufacturer_parts": record.get("manufacturer_parts", []),
+                "datasheet": record.get("datasheet"),
+                "status": (
+                    "published"
+                    if paths(record["part_id"], record["revision"], record["footprint"],
+                             record.get("models", []))[0].as_posix() in baseline
+                    else "local draft"
+                ),
+                "requirements": (
+                    spec.specification()
+                    if spec
+                    else {
+                        field["name"] if isinstance(field, dict) else field:
+                        field if isinstance(field, dict) else "required"
+                        for field in record.get("instance_fields", [])
+                    }
+                ),
+                "summary": text,
+            }
     return {"matches": results, "count": len(results), "incomplete": incomplete}
 
 

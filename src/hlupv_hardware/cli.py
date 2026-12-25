@@ -93,7 +93,13 @@ def parser() -> argparse.ArgumentParser:
     actions.add_parser("search", help="search catalogue and drafts").add_argument(
         "query", nargs="+"
     )
-    actions.add_parser("status", help="show local drafts and snapshot branches")
+    actions.add_parser("status", help="show local authoring drafts and snapshots")
+    actions.add_parser("remote-status", help="query remote draft pull requests separately").add_argument(
+        "parts", nargs="*", help="optionally scope to IDs, prefixes or MPNs"
+    )
+    actions.add_parser("retire", help="show a non-destructive part retirement advisory").add_argument(
+        "parts", nargs="+"
+    )
     compare = actions.add_parser("compare", help="compare two passive specifications")
     compare.add_argument("requirement")
     compare.add_argument("candidate")
@@ -163,6 +169,7 @@ def parser() -> argparse.ArgumentParser:
         ("check", "validate each selection independently"),
         ("share", "push snapshots without creating pull requests"),
         ("submit", "push and open or update one pull request per part"),
+        ("retry", "retry pushing a saved snapshot and opening/updating its PR"),
     ):
         op = actions.add_parser(action, help=help_text)
         op.add_argument(
@@ -171,7 +178,7 @@ def parser() -> argparse.ArgumentParser:
         if action != "check":
             op.add_argument("--dry-run", action="store_true")
             op.add_argument("-m", "--message", help="custom snapshot commit message")
-            if action == "submit":
+            if action in {"submit", "retry"}:
                 op.add_argument(
                     "--draft",
                     action="store_true",
@@ -201,6 +208,8 @@ def part_command(args):
         return catalogue.compatibility(root, args.requirement, args.candidate)
     if args.action == "status":
         return review.status(root)
+    if args.action == "remote-status":
+        return review.remote_status(root, args.parts)
     incomplete = {}
     items = list(catalogue.records(root, incomplete=incomplete))
     chosen = [catalogue.resolve(items, q) for q in args.parts]
@@ -210,6 +219,8 @@ def part_command(args):
         try:
             if args.action == "check":
                 result = review.snapshot(root, record, dry_run=True)
+            elif args.action == "retire":
+                result = review.retirement_advisory(root, record)
             else:
                 result = review.submit(
                     root,

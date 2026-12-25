@@ -99,6 +99,9 @@ def branch(record):
 
 
 def status(root):
+    head = git(root, "rev-parse", "HEAD")
+    current_branch = git(root, "branch", "--show-current") or None
+    dirty = bool(git(root, "status", "--porcelain", "--untracked-files=all"))
     baseline = set(
         git(root, "ls-tree", "-r", "--name-only", "refs/heads/main", "--", "parts").splitlines()
     )
@@ -126,7 +129,107 @@ def status(root):
             "snapshot": snapshots.get(head),
             "missing": missing,
         }
-    return {"workspace": str(root), "drafts": drafts, "incomplete": incomplete}
+    return {
+        "workspace": str(root),
+        "branch": current_branch,
+        "commit": head,
+        "dirty": dirty,
+        "drafts": drafts,
+        "incomplete": incomplete,
+    }
+
+
+def remote_status(root, queries=()):
+    """Query remote draft branches and PRs without changing local status."""
+    origin = git(root, "remote", "get-url", "origin")
+    if not is_canonical_remote(origin):
+        raise HardwareError(f"Expected {REPOSITORY} as origin.")
+    records = list(catalogue.records(root, incomplete={}))
+    selected = (
+        {branch(catalogue.resolve(records, query)) for query in queries}
+        if queries
+        else None
+    )
+    try:
+        refs = git(root, "ls-remote", "--heads", "origin", "refs/heads/part/*")
+        branches = [
+            {"branch": line.split("\t", 1)[1].removeprefix("refs/heads/"),
+             "commit": line.split("\t", 1)[0]}
+            for line in refs.splitlines()
+            if "\t" in line
+            and (selected is None or line.split("\t", 1)[1].removeprefix("refs/heads/") in selected)
+        ]
+        raw = run(
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            REPOSITORY,
+            "--state",
+            "all",
+            "--limit",
+            "1000",
+            "--json",
+            "number,title,url,state,isDraft,headRefName,headRefOid,updatedAt",
+            cwd=root,
+        )
+        prs = json.loads(raw)
+    except (HardwareError, ValueError) as error:
+        raise HardwareError(
+            "Remote status could not be queried; local `hw part status` is unchanged. "
+            f"Check GitHub CLI authentication/connectivity and retry: {error}"
+        ) from error
+    relevant = [
+        {
+            "number": pr["number"],
+            "title": pr["title"],
+            "url": pr["url"],
+            "state": pr["state"],
+            "draft": pr["isDraft"],
+            "branch": pr["headRefName"],
+            "commit": pr["headRefOid"],
+            "updated": pr["updatedAt"],
+        }
+        for pr in prs
+        if pr["headRefName"].startswith("part/")
+        and (selected is None or pr["headRefName"] in selected)
+    ]
+    return {
+        "workspace": str(root),
+        "source": "GitHub pull requests; local branches are shown by `hw part status`",
+        "remote_branches": branches,
+        "pull_requests": relevant,
+    }
+
+
+def retirement_advisory(root, record):
+    origin = git(root, "remote", "get-url", "origin")
+    if not is_canonical_remote(origin):
+        raise HardwareError(f"Expected {REPOSITORY} as origin.")
+    rel = catalogue.paths(
+        record["part_id"],
+        record["revision"],
+        record["footprint"],
+        record.get("models", []),
+    )[0].as_posix()
+    published = bool(git(root, "ls-tree", "refs/heads/main", "--", rel))
+    ref = "refs/heads/" + branch(record)
+    local = git(root, "for-each-ref", "--format=%(objectname)", ref) or None
+    remote = git(root, "ls-remote", "--heads", "origin", ref).split()
+    return {
+        "part": catalogue.label(record),
+        "published_on_main": published,
+        "local_snapshot": local,
+        "remote_snapshot": remote[0] if remote else None,
+        "action": "advisory only; no branches, records or assets were changed",
+        "guidance": (
+            "Published identities and assets are immutable. If obsolete, document the "
+            "replacement and retirement rationale; do not delete the released identity."
+            if published
+            else "Check open reviews and downstream boards before withdrawing this draft. "
+            "This command does not close PRs or delete branches."
+        ),
+    }
 
 
 def assets(root, record):
@@ -288,4 +391,7 @@ def submit(root, record, *, dry_run=False, message=None, share_only=False, draft
         url = run(*create_args, cwd=root)
         return {**item, "pr": url}
     except (HardwareError, ValueError) as exc:
-        raise HardwareError(f"Pushed {head}; PR request failed. Retry submit. {exc}") from exc
+        raise HardwareError(
+            f"Pushed {head}; PR request failed. Retry with `hw part retry "
+            f"{catalogue.label(record)}`. {exc}"
+        ) from exc

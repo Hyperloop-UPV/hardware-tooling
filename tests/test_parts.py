@@ -312,9 +312,77 @@ class DraftWorkflow(unittest.TestCase):
         )
         other = self.hw(*args)
         self.assertIn(other["part"], self.hw("part", "search", "test-123")["matches"])
+        context = self.hw("part", "search", "test-123")["matches"][other["part"]]
+        self.assertEqual(context["record_type"], "part")
+        self.assertEqual(context["footprint"], "Test")
+        self.assertEqual(context["manufacturer_parts"][0]["mpn"], "TEST-123")
         with self.assertRaisesRegex(HardwareError, "already listed"):
             self.hw(*args)
         self.assertFalse(self.hw("part", "check", "TEST-123")["ok"])
+
+    def test_remote_status_is_a_separate_scoped_github_query(self):
+        git(self.author, "remote", "add", "origin", library.REMOTE)
+        response = json.dumps(
+            [
+                {
+                    "number": 12,
+                    "title": "Add part",
+                    "url": "https://github.com/Hyperloop-UPV/ecad-library/pull/12",
+                    "state": "OPEN",
+                    "isDraft": True,
+                    "headRefName": "part/" + self.a.replace("@", "-r"),
+                    "headRefOid": "a" * 40,
+                    "updatedAt": "2026-12-25T10:00:00Z",
+                },
+                {
+                    "number": 13,
+                    "title": "Other",
+                    "url": "https://github.com/Hyperloop-UPV/ecad-library/pull/13",
+                    "state": "OPEN",
+                    "isDraft": False,
+                    "headRefName": "part/OTHER-r1",
+                    "headRefOid": "b" * 40,
+                    "updatedAt": "2026-12-25T10:00:00Z",
+                },
+            ]
+        )
+        branch_name = "part/" + self.a.replace("@", "-r")
+
+        def local(root, *args, **kwargs):
+            if args[:2] == ("ls-remote", "--heads"):
+                return "a" * 40 + "\trefs/heads/" + branch_name
+            return git(root, *args, **kwargs)
+
+        with (
+            patch.object(review, "git", local),
+            patch.object(review, "run", return_value=response) as remote,
+        ):
+            local = self.hw("part", "status")
+            result = self.hw("part", "remote-status", self.a)
+        self.assertIn("drafts", local)
+        self.assertEqual(len(result["pull_requests"]), 1)
+        self.assertEqual(result["pull_requests"][0]["number"], 12)
+        self.assertEqual(result["remote_branches"][0]["branch"], branch_name)
+        self.assertEqual(remote.call_count, 1)
+
+    def test_retirement_advisory_is_read_only(self):
+        record = catalogue.resolve(list(catalogue.records(self.author)), self.a)
+        with patch.object(
+            review,
+            "git",
+            side_effect=[
+                library.REMOTE,
+                "",
+                "",
+                "",
+            ],
+        ):
+            result = review.retirement_advisory(self.author, record)
+        self.assertFalse(result["published_on_main"])
+        self.assertIn("advisory only", result["action"])
+        self.assertTrue((self.author / catalogue.paths(
+            record["part_id"], record["revision"], record["footprint"], record.get("models", [])
+        )[0]).is_file())
 
     def test_passive_template_leaves_instance_requirements_blank(self):
         args = (
@@ -743,3 +811,6 @@ class DraftWorkflow(unittest.TestCase):
             self.assertTrue(self.hw("part", "submit", self.a, "-m", "Review fix")["ok"])
             self.assertEqual(git(self.remote, "log", "-1", "--format=%s", first), "Review fix")
             self.assertEqual(git(self.remote, "rev-parse", second), sha)
+            retried = self.hw("part", "retry", self.b)
+            self.assertTrue(retried["ok"])
+            self.assertEqual(len(prs), 2)
