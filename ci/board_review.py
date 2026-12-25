@@ -12,8 +12,6 @@ from hlupv_hardware.tools import HardwareError, git
 def committed_pin(root, sha):
     if git(root, "rev-parse", "HEAD") != sha:
         raise HardwareError("The board checkout differs from the event commit.")
-    if git(root, "ls-files", "--", ":(icase)design/drafts.json"):
-        raise HardwareError("Resolve shared drafts before submitting the board for review.")
     board.project(root)
     return library.pin(root)
 

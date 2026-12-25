@@ -5,17 +5,19 @@ blocks. The project-specific `HLUPV_Blocks` library uses the
 `HLUPV_ECAD_AUTHORING` KiCad environment variable, so the project does not
 store a machine-specific authoring path. Set it in KiCad's
 **Preferences → Configure Paths** to the root of your ECAD authoring checkout.
-Symbols and footprints use the pinned `design/ecad-library` submodule and its
-local draft overlay.
+Released symbols and footprints use the pinned `design/ecad-library`
+submodule. Draft symbols, footprints, models and records are copied into
+tracked `design/drafts/` paths in this workbench.
 
 ## Workflow
 
 1. In the ECAD authoring checkout, create draft components with
    `hw part new ... --no-submit`.
-2. From this workbench, stage them for the preview:
+2. From this workbench, import or refresh board-local snapshots:
 
    ```sh
    hw library add HLUPV-PART-ID
+   hw library refresh HLUPV-PART-ID
    ```
 
 3. Open `design/Board.kicad_pro`. In the Schematic Editor, open
@@ -30,7 +32,7 @@ local draft overlay.
    ```
 
 Submit component drafts with `hw part submit`. Submit the design-block files
-through a normal ECAD library pull request. After publication, a board adopts
-the release with `hw library update <release-tag>`.
+through a normal ECAD library pull request. Board-local snapshots can be
+reviewed and committed with the workbench; they never modify the submodule.
 
 The workbench is not a board design and should not be used for fabrication.

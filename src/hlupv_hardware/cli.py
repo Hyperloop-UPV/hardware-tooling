@@ -78,15 +78,13 @@ def parser() -> argparse.ArgumentParser:
     sync = actions.add_parser("sync", help="restore the exact library version in HEAD")
     sync.add_argument("--dry-run", action="store_true", help="preview without fetching")
     for action, help_text in (
-        ("add", "snapshot drafts and rebuild the local preview"),
-        ("remove", "remove drafts from the local preview"),
+        ("add", "import draft assets as board-local snapshots"),
+        ("refresh", "replace snapshots from the authoring workspace"),
+        ("remove", "remove board-local draft snapshots"),
     ):
         edit = actions.add_parser(action, help=help_text)
         edit.add_argument("parts", nargs="+")
         edit.add_argument("--dry-run", action="store_true")
-    update = actions.add_parser("update", help="adopt an attested release containing all drafts")
-    update.add_argument("tag", help="explicit release tag, e.g. v0.2.0")
-    update.add_argument("--dry-run", action="store_true", help="check remote evidence only")
     parts = commands.add_parser("part", help="create and review components in ecad-library")
     actions = parts.add_subparsers(dest="action", required=True)
     actions.add_parser("search", help="search catalogue and drafts").add_argument(
@@ -317,9 +315,13 @@ def execute(args: argparse.Namespace) -> dict:
         options = {"workspace": args.workspace, "dry_run": args.dry_run}
         if args.action == "sync":
             return library.sync(root, **options)
-        if args.action == "update":
-            return library.update(root, args.tag, **options)
-        return library.edit(root, args.parts, remove=args.action == "remove", **options)
+        return library.edit(
+            root,
+            args.parts,
+            remove=args.action == "remove",
+            refresh=args.action == "refresh",
+            **options,
+        )
     if args.action == "status":
         return board.status(root)
     return board.initialize(root, args.design_id, args.name, args.designer, dry_run=args.dry_run)

@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from hlupv_hardware import board, checks, cli, library, tools
+from hlupv_hardware import board, checks, cli, drafts, library, tools
 from hlupv_hardware.tools import HardwareError, git
 
 
@@ -47,6 +47,12 @@ class BoardTest(unittest.TestCase):
         (self.design / "Board.kicad_pro").write_text(json.dumps(data))
         for kind in ("sch", "pcb", "dru"):
             (self.design / f"Board.kicad_{kind}").write_text(kind)
+        for relative in (
+            drafts.DRAFT_PARTS,
+            drafts.DRAFT_SYMBOLS,
+            drafts.DRAFT_FOOTPRINTS,
+        ):
+            (self.root / relative).mkdir(parents=True, exist_ok=True)
         git(self.root, "add", ".gitmodules", "design")
         git(self.root, "commit", "-m", "board template")
         git(self.root, "submodule", "init")
@@ -115,7 +121,10 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(git(self.lib, "rev-parse", "HEAD"), draft)
         self.assertEqual(library.sync(self.root)["checkout"], self.pin)
         self.assertEqual(git(self.lib, "rev-parse", "draft"), draft)
-        self.assertEqual(library.sync(self.root)["action"], "already at pin")
+        self.assertEqual(
+            library.sync(self.root)["action"],
+            "already at pin; board-local drafts retained",
+        )
         self.assertFalse(git(self.root, "status", "--porcelain"))
 
     def test_sync_protects_local_library_work(self):

@@ -24,6 +24,9 @@ class Drawings(unittest.TestCase):
         design = self.root / "design"
         resources = design / "resources"
         resources.mkdir(parents=True)
+        (design / "drafts/parts").mkdir(parents=True)
+        (design / "drafts/symbols/HLUPV_Drafts.kicad_symdir").mkdir(parents=True)
+        (design / "drafts/footprints/HLUPV_DraftFootprints.pretty").mkdir(parents=True)
         self.theme = resources / "HLUPV-Print.json"
         self.theme.write_text('{"schematic": {}, "board": {}}')
         (design / "Demo.kicad_pro").write_text(
@@ -340,15 +343,10 @@ class ReviewPolicy(unittest.TestCase):
         )
         self.assertFalse(accepted())
 
-    def test_stale_commit_or_drafts_fail_before_fetch(self):
+    def test_stale_commit_fails_before_fetch(self):
         with (
             patch.object(board_review, "git", return_value="wrong"),
             self.assertRaisesRegex(HardwareError, "event commit"),
-        ):
-            board_review.committed_pin(self.root, "expected")
-        with (
-            patch.object(board_review, "git", side_effect=["expected", "design/drafts.json"]),
-            self.assertRaisesRegex(HardwareError, "drafts"),
         ):
             board_review.committed_pin(self.root, "expected")
 

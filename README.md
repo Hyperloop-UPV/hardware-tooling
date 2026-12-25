@@ -60,9 +60,9 @@ the authoring workspace can be missing. Pick your next step:
 ### Open a board
 
 Clone the board using your normal Git client. In the board folder, switch
-to the branch you need. A board with a released library needs no authoring
-clone. For a branch with `design/drafts.json`, [set up the authoring clone](#work-on-components)
-and make sure the designer has shared those draft commits. Close KiCad and run:
+to the branch you need. A board with tracked files under `design/drafts/`
+opens its local snapshots directly; an authoring clone is needed only to
+import or refresh them. Close KiCad and run:
 
 ```sh
 hw library sync
@@ -167,7 +167,7 @@ select another checkout. The library submodule is a separate repository.
 | `hw board status` | Show design identity, current branch and commit, local edits and library state. |
 | `hw library status` | Compare the library checkout with the board's committed pin, including staged pin changes and library edits. |
 | `hw library sync --dry-run` | Preview an exact restore without fetching. |
-| `hw library sync` | Restore `design/ecad-library` to the commit in `HEAD` and rebuild any listed drafts from available Git objects. |
+| `hw library sync` | Restore `design/ecad-library` to the commit in `HEAD`; board-local draft files are untouched. |
 | `hw profile check` | Verify saved manufacturing inputs and managed KiCad settings offline. |
 | `hw check` | Run local ERC, DRC and schematic–PCB parity, plus profile verification when configured. Refill zones in memory. Write reports to `build/erc.json` and `build/drc.json`. |
 | `hw export` | Export the base design to `build/`: `schematic.pdf`, `pcb.pdf`, `bom.csv` and `positions.csv`. |
@@ -392,30 +392,24 @@ This command neither approves substitutions nor allocates inventory.
 
 ### Develop offline, submit independently
 
-From the board, save and close KiCad before rebuilding a preview:
+From the board, save and close KiCad before importing or refreshing snapshots:
 
 ```sh
 hw library add 7M3K 2H8X
+hw library refresh 7M3K
 hw library status
 hw check
 hw library remove 2H8X
 hw library sync
 ```
 
-`add` validates each part against `main` in a temporary worktree, then
-creates or reuses a local commit on `part/<ID>-r<revision>` in the authoring
-clone. The record, symbol, footprint and declared 3D model assets enter the
-snapshot. Shared footprints must have matching pad geometry; model-path
-rewrites are allowed, but conflicting model files are rejected. Run `add`
-again to adopt a correction.
-`remove` changes the dependency list only; remove any placements in KiCad.
-
-The board stores only IDs, revisions and full commits in `design/drafts.json`.
-Review and commit this file with your board work on `develop`. No combined
-library branch or changed gitlink is needed. The submodule shows untracked
-files while the preview is active. A checksum list inside the board's Git
-directory protects local edits. Edit originals in the authoring clone.
-Avoid `git clean` in the submodule. Keep the referenced commits reachable.
+`add` copies the selected part record, symbol, footprint and declared 3D model
+assets into tracked, board-local paths under `design/drafts/`. It does not
+write to the ECAD submodule or create a hidden cache. `refresh` deliberately
+replaces selected snapshots from the authoring workspace. `remove` deletes
+selected snapshot files; first remove any schematic and PCB placements.
+Review and commit the `design/drafts/` files with your board work. The native
+KiCad library tables make the snapshots available in a clean clone.
 
 ```sh
 hw part share 7M3K
@@ -430,32 +424,9 @@ the snapshots first. `share` opens no PR; pushing to an already submitted
 branch also updates its PR.
 `submit` requires an authenticated GitHub CLI and opens or reuses an
 independent PR per part. `--draft` marks a newly created PR as a draft; an
-existing PR is left unchanged. `-m` applies when creating a new snapshot. The
-board continues to use the previous snapshot until you run `add` again.
-
-A hash alone cannot distribute an offline draft. Share the corresponding
-branches before handing off a board. In the receiving full library clone,
-run `git fetch origin` if needed, then `hw library sync` in the board.
-Without an authoring path, sync looks for the objects in the submodule.
-
-### Adopt a publication
-
-After independent review, merge and immutable publication, specify the
-actual release tag. Both commands contact GitHub and require `gh`.
-
-```sh
-hw library update v0.2.0 --dry-run
-hw library update v0.2.0
-git diff --cached
-hw check
-```
-
-The CLI checks the release evidence and compares all draft records and CAD
-files with the attested manifest. Missing or changed files stop the update.
-Reconcile differences with the designer and update affected instances in
-KiCad explicitly. The command stages the new submodule pin and removal of
-the tracked draft list. Review and commit these together. The board's
-**Verified parts** check remains authoritative for actual placed instances.
+existing PR is left unchanged. `-m` applies when creating a new snapshot.
+Promotion of board-local drafts to released identities is a separate workflow
+and is not performed by `library sync`.
 
 ## Develop design blocks
 
