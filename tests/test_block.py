@@ -25,7 +25,9 @@ class BlockWorkbenchTest(unittest.TestCase):
         (blocks / ".gitkeep").write_text("")
         git(self.author, "add", ".")
         git(self.author, "commit", "-m", "ECAD fixture")
+        git(self.author, "tag", "v1.2.3")
         git(self.author, "push", "-u", "origin", "main")
+        git(self.author, "push", "origin", "v1.2.3")
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -42,36 +44,72 @@ class BlockWorkbenchTest(unittest.TestCase):
         )
         self.enterContext(patch.object(block.workspaces, "select", return_value=self.author))
         self.enterContext(patch.object(library, "REMOTE", str(self.remote)))
+        self.enterContext(
+            patch.object(
+                library,
+                "published",
+                return_value={"source_commit": git(self.author, "rev-parse", "v1.2.3")},
+            )
+        )
 
     def test_init_creates_project_pinned_submodule_and_authoring_block_table(self):
         target = self.root / "workbench"
-        result = block.initialize(self.root, target)
+        result = block.initialize(self.root, target, library_tag="v1.2.3")
         self.assertEqual(result["action"], "initialized design-block workbench")
         self.assertTrue((target / "design/Board.kicad_pro").is_file())
         self.assertTrue((target / "design/ecad-library/.git").exists())
         self.assertEqual(library.status(target)["state"], "matched")
+        self.assertEqual(library.status(target)["pin"], git(self.author, "rev-parse", "v1.2.3"))
+        self.assertEqual(result["library_tag"], "v1.2.3")
         table = (target / "design/design-block-lib-table").read_text()
         self.assertIn("${HLUPV_ECAD_AUTHORING}/blocks/HLUPV_Blocks.kicad_blocks", table)
         self.assertNotIn(str(self.author), table)
+        self.assertTrue((target / "design/resources/HLUPV-Print.json").is_file())
+        self.assertTrue((target / "design/drafts/symbols/HLUPV_Drafts.kicad_symdir").is_dir())
+        self.assertTrue(
+            (target / "design/drafts/footprints/HLUPV_DraftFootprints.pretty").is_dir()
+        )
         self.assertEqual(git(target, "status", "--porcelain"), "")
         self.assertIn("Set KiCad environment variable HLUPV_ECAD_AUTHORING", result["next"])
 
+    def test_preview_base_is_explicit_and_pinned_to_the_requested_commit(self):
+        target = self.root / "preview-workbench"
+        commit = git(self.author, "rev-parse", "v1.2.3")
+        result = block.initialize(self.root, target, preview_commit=commit)
+        self.assertTrue(result["preview"])
+        self.assertEqual(result["library_pin"], commit)
+        self.assertIn("provisional preview", result["next"])
+
     def test_dry_run_and_existing_destination(self):
         target = self.root / "workbench"
-        preview = block.initialize(self.root, target, dry_run=True)
+        preview = block.initialize(self.root, target, library_tag="v1.2.3", dry_run=True)
         self.assertIn("would initialize", preview["action"])
         self.assertFalse(target.exists())
         target.mkdir()
         with self.assertRaisesRegex(HardwareError, "already exists"):
-            block.initialize(self.root, target)
+            block.initialize(self.root, target, library_tag="v1.2.3")
 
     def test_cli_routes_block_init_without_board_repository(self):
         target = self.root / "workbench"
         args = cli.parser().parse_args(
-            ["--workspace", str(self.author), "block", "init", str(target), "--dry-run"]
+            [
+                "--workspace",
+                str(self.author),
+                "block",
+                "init",
+                str(target),
+                "--library-tag",
+                "v1.2.3",
+                "--dry-run",
+            ]
         )
         with patch.object(block, "initialize", return_value={"ok": True}) as initialize:
             self.assertTrue(cli.execute(args)["ok"])
         initialize.assert_called_once_with(
-            args.directory, target, self.author, dry_run=True
+            args.directory,
+            target,
+            self.author,
+            library_tag="v1.2.3",
+            preview_commit=None,
+            dry_run=True,
         )

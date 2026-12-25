@@ -1,0 +1,21 @@
+{
+  "meta": {
+    "name": "Hyperloop UPV Print",
+    "version": 5
+  },
+  "board": {
+    "background": "rgb(255, 255, 255)",
+    "worksheet": "rgb(230, 94, 13)"
+  },
+  "schematic": {
+    "background": "rgb(255, 255, 255)",
+    "worksheet": "rgb(230, 94, 13)",
+    "component_body": "rgb(237, 238, 240)",
+    "component_outline": "rgb(32, 39, 76)",
+    "reference": "rgb(32, 39, 76)",
+    "value": "rgb(0, 0, 0)",
+    "fields": "rgb(32, 39, 76)",
+    "sheet_name": "rgb(32, 39, 76)",
+    "sheet": "rgb(32, 39, 76)"
+  }
+}

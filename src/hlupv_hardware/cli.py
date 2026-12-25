@@ -33,6 +33,13 @@ def parser() -> argparse.ArgumentParser:
         "init", help="create a disposable block workbench with draft-part support"
     )
     init_block.add_argument("path", type=Path, help="new workbench directory")
+    block_pin = init_block.add_mutually_exclusive_group(required=True)
+    block_pin.add_argument(
+        "--library-tag", help="attested released ECAD pin, e.g. v1.2.3"
+    )
+    block_pin.add_argument(
+        "--preview-commit", help="explicit full ECAD commit SHA; marks the workbench provisional"
+    )
     init_block.add_argument("--dry-run", action="store_true")
     export = commands.add_parser("export", help="write KiCad PDFs, BOM and positions to build/")
     export.add_argument("--variant", help="named KiCad variant (default: base design)")
@@ -317,7 +324,12 @@ def execute(args: argparse.Namespace) -> dict:
         return workspaces.setup(args.directory, args.path or args.workspace, dry_run=args.dry_run)
     if args.command == "block":
         return block.initialize(
-            args.directory, args.path, args.workspace, dry_run=args.dry_run
+            args.directory,
+            args.path,
+            args.workspace,
+            library_tag=args.library_tag,
+            preview_commit=args.preview_commit,
+            dry_run=args.dry_run,
         )
     if args.command in ("symbol", "footprint"):
         return kicad_assets.search(args.command + "s", " ".join(args.query))

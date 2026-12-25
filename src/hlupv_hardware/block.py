@@ -1,5 +1,6 @@
 """Initialize a disposable KiCad project for developing shared design blocks."""
 
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +12,23 @@ TEMPLATE = Path(__file__).parent / "templates" / "block-workbench"
 BLOCKS = Path("blocks") / "HLUPV_Blocks.kicad_blocks"
 
 
-def initialize(directory: Path, target: Path, workspace=None, *, dry_run=False) -> dict:
+def initialize(
+    directory: Path,
+    target: Path,
+    workspace=None,
+    *,
+    library_tag: str | None = None,
+    preview_commit: str | None = None,
+    dry_run=False,
+) -> dict:
+    if bool(library_tag) == bool(preview_commit):
+        raise HardwareError("Specify exactly one of --library-tag or --preview-commit.")
+    if preview_commit and not re.fullmatch(r"[a-f0-9]{40}", preview_commit):
+        raise HardwareError("Preview base must be an explicit full 40-character commit SHA.")
+    if library_tag and not re.fullmatch(
+        r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", library_tag
+    ):
+        raise HardwareError("Specify a released ECAD pin with --library-tag vMAJOR.MINOR.PATCH.")
     authoring = workspaces.select(directory, workspace)
     if not (authoring / BLOCKS).is_dir():
         raise HardwareError(f"Missing design block library: {authoring / BLOCKS}")
@@ -30,6 +47,8 @@ def initialize(directory: Path, target: Path, workspace=None, *, dry_run=False) 
             "workbench": str(destination),
             "authoring_workspace": str(authoring),
             "library": library.REMOTE,
+            "library_tag": library_tag,
+            "preview_commit": preview_commit,
         }
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -49,6 +68,34 @@ def initialize(directory: Path, target: Path, workspace=None, *, dry_run=False) 
             library.LIBRARY,
             timeout=180,
         )
+        if library_tag:
+            manifest = library.published(staging / library.LIBRARY, library_tag)
+            git(
+                staging / library.LIBRARY,
+                "fetch",
+                "--no-tags",
+                library.REMOTE,
+                f"refs/tags/{library_tag}:refs/tags/{library_tag}",
+                timeout=180,
+            )
+            target_pin = manifest["source_commit"]
+            if git(
+                staging / library.LIBRARY, "rev-parse", f"refs/tags/{library_tag}"
+            ) != target_pin:
+                raise HardwareError(f"Released pin {library_tag} changed during workbench setup.")
+        else:
+            git(
+                staging / library.LIBRARY,
+                "fetch",
+                "--no-tags",
+                library.REMOTE,
+                preview_commit,
+                timeout=180,
+            )
+            target_pin = git(staging / library.LIBRARY, "rev-parse", "FETCH_HEAD")
+            if target_pin != preview_commit:
+                raise HardwareError("Preview commit differs from the requested explicit pin.")
+        git(staging / library.LIBRARY, "switch", "--detach", target_pin)
         git(staging, "add", "--", ".gitmodules", library.LIBRARY)
         git(staging, "commit", "-m", "Pin shared ECAD library")
         state = library.status(staging)
@@ -62,9 +109,13 @@ def initialize(directory: Path, target: Path, workspace=None, *, dry_run=False) 
         "project": str(destination / "design/Board.kicad_pro"),
         "authoring_workspace": str(authoring),
         "library_pin": state["pin"],
+        "library_tag": library_tag,
+        "preview": bool(preview_commit),
         "next": (
             "Set KiCad environment variable HLUPV_ECAD_AUTHORING to "
             f"{authoring}, then open {destination / 'design/Board.kicad_pro'}. "
+            f"ECAD base: {library_tag or preview_commit}"
+            f"{' (provisional preview)' if preview_commit else ''}. "
             "Use `hw library add <part IDs>` here to preview draft parts."
         ),
     }

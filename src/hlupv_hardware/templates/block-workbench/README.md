@@ -8,6 +8,11 @@ store a machine-specific authoring path. Set it in KiCad's
 Released symbols and footprints use the pinned `design/ecad-library`
 submodule. Draft symbols, footprints, models and records are copied into
 tracked `design/drafts/` paths in this workbench.
+Initialize with an explicit attested ECAD release, for example
+`hw block init workbench --library-tag v1.2.3`. A preview base is available
+only by explicitly supplying `--preview-commit <full-SHA>` and is provisional.
+The commit pin is recorded in the workbench Git history. `design/resources`
+includes the portable print theme required by `hw export`.
 
 ## Workflow
 

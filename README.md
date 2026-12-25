@@ -457,10 +457,15 @@ authoring checkout:
 
 ```sh
 hw --workspace ~/Projects/HyperloopUPV/hardware/ecad-library \
-  block init ~/Projects/HyperloopUPV/block-workbench
+  block init ~/Projects/HyperloopUPV/block-workbench --library-tag v0.2.0
 cd ~/Projects/HyperloopUPV/block-workbench
 hw --workspace ~/Projects/HyperloopUPV/hardware/ecad-library library add HLUPV-PART-ID
 ```
+
+Workbench setup verifies the selected immutable release and records its exact
+commit as the ECAD submodule pin. To deliberately use an unreleased base, pass
+`--preview-commit <full-SHA>` instead; the resulting workbench is provisional.
+Never rely on the current default branch as an implicit base.
 
 Set KiCad's `HLUPV_ECAD_AUTHORING` path in **Preferences → Configure Paths**
 to the authoring checkout reported by `hw block init`. The project table uses
