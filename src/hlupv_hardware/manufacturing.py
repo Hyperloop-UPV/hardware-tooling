@@ -68,6 +68,13 @@ def validate(value, kind):
             + ", ".join(sorted(conflict))
         )
     build = value["construction"]
+    if value["qualification"] == "qualified":
+        required = {"base_material", "surface_finish", "outer_copper", "solder_mask",
+                    "silkscreen", "panelization", "impedance_control"}
+        if build["layers"] > 2:
+            required.add("inner_copper")
+        if missing := required - value["configuration"].keys():
+            raise HardwareError(f"Incomplete qualified configuration: {sorted(missing)}")
     if build["tolerance_mm"] >= build["thickness_mm"]:
         raise HardwareError("Thickness tolerance must be smaller than nominal thickness.")
     if stack := build["stackup"]:
@@ -178,11 +185,11 @@ def conflicts(required, build, layers):
 def resolve(board, limits):
     """Keep supplier limits independent of current KiCad settings and previous suppliers."""
     prefs = board["recommended"]
-    hard = {
-        key: max(value, board["required"].get(key, 0))
-        for key, value in limits.items()
-        if value is not None
-    }
+    hard = {}
+    for key in SCHEMA["$defs"]["limits"]["properties"]:
+        values = [board["required"].get(key), limits.get(key)]
+        if any(value is not None for value in values):
+            hard[key] = max(value for value in values if value is not None)
     ring = hard.get("min_annular_ring_mm")
     drill_limit = hard.get("min_drill_mm")
     drill = max(drill_limit or 0, prefs["via_drill_mm"])
@@ -202,7 +209,7 @@ def resolve(board, limits):
         # Preserve the board's preference when the supplier has no known clearance.
         "clearance": max(
             hard.get("min_clearance_mm", 0),
-            board["required"].get("min_clearance_mm", 0),
+            board["required"].get("min_clearance_mm") or 0,
         ),
     }
     return hard, routing

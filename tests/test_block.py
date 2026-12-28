@@ -62,7 +62,8 @@ class BlockWorkbenchTest(unittest.TestCase):
         self.assertEqual(library.status(target)["pin"], git(self.author, "rev-parse", "v1.2.3"))
         self.assertEqual(result["library_tag"], "v1.2.3")
         table = (target / "design/design-block-lib-table").read_text()
-        self.assertIn("${HLUPV_ECAD_AUTHORING}/blocks/HLUPV_Blocks.kicad_blocks", table)
+        self.assertIn("${KIPRJMOD}/blocks/HLUPV_Blocks.kicad_blocks", table)
+        self.assertTrue((target / "design" / block.BLOCKS / ".gitkeep").is_file())
         self.assertNotIn(str(self.author), table)
         self.assertTrue((target / "design/resources/HLUPV-Print.json").is_file())
         self.assertTrue((target / "design/drafts/symbols/HLUPV_Drafts.kicad_symdir").is_dir())
@@ -70,7 +71,7 @@ class BlockWorkbenchTest(unittest.TestCase):
             (target / "design/drafts/footprints/HLUPV_DraftFootprints.pretty").is_dir()
         )
         self.assertEqual(git(target, "status", "--porcelain"), "")
-        self.assertIn("Set KiCad environment variable HLUPV_ECAD_AUTHORING", result["next"])
+        self.assertIn("Copy finished block revisions", result["next"])
 
     def test_preview_base_is_explicit_and_pinned_to_the_requested_commit(self):
         target = self.root / "preview-workbench"

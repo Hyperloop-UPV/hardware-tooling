@@ -108,11 +108,28 @@ class Fabrication(unittest.TestCase):
 
 
 class ReviewedMain(unittest.TestCase):
+    def test_strict_release_sequence(self):
+        releases = []
+        def check(pcb, assembly):
+            manufacturing_release.require_sequence("TEST-01", pcb, assembly, releases)
+        with self.assertRaisesRegex(HardwareError, "A-01"):
+            check("B", "01")
+        for pcb, assembly in [("A", "01"), ("A", "02"), ("B", "01")]:
+            check(pcb, assembly)
+            releases.append({"tag_name": f"TEST-01-{pcb}-{assembly}", "immutable": True})
+        for invalid in [("A", "03"), ("B", "01"), ("B", "03"), ("D", "01")]:
+            with self.assertRaisesRegex(HardwareError, "without gaps"):
+                check(*invalid)
+        check("C", "01")
+        releases[0]["immutable"] = False
+        with self.assertRaisesRegex(HardwareError, "mutable"):
+            check("C", "01")
+
     def test_requires_exact_workflow_identity_and_commit(self):
         sha = "0123456789abcdef0123456789abcdef01234567"
         with patch.object(manufacturing_release, "github_repository") as request:
             request.side_effect = [
-                json.dumps({"protected": True}),
+                json.dumps({"protected": True, "commit": {"sha": sha}}),
                 json.dumps({"id": 11}),
                 json.dumps(
                     {
@@ -130,6 +147,7 @@ class ReviewedMain(unittest.TestCase):
                             {
                                 "workflow_id": 11,
                                 "head_sha": sha,
+                                "id": 101,
                                 "conclusion": "success",
                             },
                         ]
@@ -142,13 +160,15 @@ class ReviewedMain(unittest.TestCase):
                             {
                                 "workflow_id": 12,
                                 "head_sha": sha,
+                                "id": 102,
                                 "conclusion": "success",
                             }
                         ]
                     }
                 ),
             ]
-            manufacturing_release.require_reviewed_main(sha, "token")
+            evidence = manufacturing_release.require_reviewed_main(sha, "token")
+            self.assertEqual(evidence["verified-parts.yml"]["run_id"], 101)
         self.assertEqual(request.call_count, 5)
 
     def test_rejects_unprotected_main_or_missing_exact_workflow_run(self):
@@ -165,7 +185,7 @@ class ReviewedMain(unittest.TestCase):
 
         with patch.object(manufacturing_release, "github_repository") as request:
             request.side_effect = [
-                json.dumps({"protected": True}),
+                json.dumps({"protected": True, "commit": {"sha": sha}}),
                 json.dumps({"id": 11}),
                 json.dumps(
                     {
@@ -199,17 +219,29 @@ class AtomicStage(unittest.TestCase):
             "ok": True,
             "template_missing_outline": False,
             "library_commit": "a" * 40,
-            "checks": {"manufacturing": {"profile": "real-supplier"}, "kicad": "10.0.6"},
+            "checks": {"manufacturing": {"profile": "real-supplier", "ok": True,
+                       "qualification_pending": False}, "kicad": "10.0.9"},
             "drawings": {"files": {"schematic.pdf": "b" * 64}},
             "variants": {"prototype": {"files": {"bom.csv": "c" * 64}}},
         }
         self.manufacturer = {
             "id": "real-supplier",
+            "qualification": "qualified",
             "configuration": {"surface_finish": "ENIG"},
             "construction": {"layers": 2},
         }
 
     def _mocks(self, archive_git):
+        def fake_review(root, work, repository, sha, tooling_sha):
+            for name, folder in (("default", work), ("prototype", work / "variants/prototype")):
+                folder.mkdir(parents=True)
+                (folder / "requirements-bom.json").write_text(json.dumps({
+                    "design_id": "TEST-01", "board_commit": sha, "variant": name,
+                    "library_commit": self.record["library_commit"], "components": [],
+                    "mounted_without_position": [], "status": "preview",
+                }))
+            return self.record
+
         def fake_git(root, *args, **kwargs):
             output = next((arg.removeprefix("--output=") for arg in args if str(arg).startswith("--output=")), None)
             if output:
@@ -220,11 +252,21 @@ class AtomicStage(unittest.TestCase):
         return (
             patch.object(manufacturing_release.board, "project", return_value=(self.project, {})),
             patch.object(manufacturing_release.fabrication, "identity", return_value=("TEST-01", "A")),
-            patch.object(manufacturing_release, "review", return_value=self.record),
+            patch.object(manufacturing_release, "review", side_effect=fake_review),
             patch.object(manufacturing_release.manufacturing, "load", return_value=self.manufacturer),
             patch.object(manufacturing_release.fabrication, "archive", side_effect=archive_git),
             patch.object(manufacturing_release, "git", side_effect=fake_git),
         )
+
+    def test_unqualified_profile_fails_even_with_a_new_id(self):
+        self.manufacturer["qualification"] = "synthetic"
+        context = self._mocks(None)
+        with context[0], context[1], context[2], context[3], context[4], context[5]:
+            with self.assertRaisesRegex(HardwareError, "qualified supplier"):
+                manufacturing_release.stage(
+                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01",
+                    releases=[], evidence={})
+        self.assertFalse(self.output.exists())
 
     def test_candidate_is_atomic_and_retryable_after_late_failure(self):
         def make_package(root, path):
@@ -234,9 +276,14 @@ class AtomicStage(unittest.TestCase):
         context = self._mocks(make_package)
         with context[0], context[1], context[2], context[3], context[4], context[5]:
             manifest, record = manufacturing_release.stage(
-                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01", releases=[], evidence={}
             )
         self.assertTrue(self.output.is_dir())
+        with manufacturing_release.ZipFile(self.output / "TEST-01-A-01-dossier.zip") as bundle:
+            for name in ("requirements-bom.json", "variants/prototype/requirements-bom.json"):
+                bom = json.loads(bundle.read(name))
+                self.assertEqual(bom["status"], "staged")
+                self.assertEqual(bom["release_id"], "TEST-01-A-01")
         self.assertEqual(manifest["supplier_configuration"], self.manufacturer["configuration"])
         self.assertEqual(manifest["variants"]["prototype"], self.record["variants"]["prototype"]["files"])
         self.assertTrue((self.output / manufacturing_release.MANIFEST).is_file())
@@ -244,7 +291,7 @@ class AtomicStage(unittest.TestCase):
         with self.assertRaisesRegex(HardwareError, "already exists"):
             with context[0], context[1], context[2], context[3], context[4], context[5]:
                 manufacturing_release.stage(
-                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01", releases=[], evidence={}
                 )
 
     def test_failed_stage_leaves_no_candidate_and_same_path_can_retry(self):
@@ -262,12 +309,12 @@ class AtomicStage(unittest.TestCase):
         with context[0], context[1], context[2], context[3], context[4], context[5]:
             with self.assertRaisesRegex(HardwareError, "simulated export failure"):
                 manufacturing_release.stage(
-                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                    self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01", releases=[], evidence={}
                 )
             self.assertFalse(self.output.exists())
             self.assertEqual(list(self.output.parent.glob(".manufacturing-stage-*")), [])
             manifest, _ = manufacturing_release.stage(
-                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01"
+                self.root, self.output, "Example/Board", "e" * 40, "f" * 40, "01", releases=[], evidence={}
             )
         self.assertTrue((self.output / manufacturing_release.MANIFEST).is_file())
         self.assertEqual(manifest["release_id"], "TEST-01-A-01")

@@ -1,10 +1,8 @@
 # Design-block workbench
 
 This is a disposable KiCad project for developing and testing shared design
-blocks. The project-specific `HLUPV_Blocks` library uses the
-`HLUPV_ECAD_AUTHORING` KiCad environment variable, so the project does not
-store a machine-specific authoring path. Set it in KiCad's
-**Preferences → Configure Paths** to the root of your ECAD authoring checkout.
+blocks. The project-specific `HLUPV_Blocks` library lives under
+`design/blocks/HLUPV_Blocks.kicad_blocks`. Commit your edits for handoff.
 Released symbols and footprints use the pinned `design/ecad-library`
 submodule. Draft symbols, footprints, models and records are copied into
 tracked `design/drafts/` paths in this workbench.
@@ -30,7 +28,8 @@ includes the portable print theme required by `hw export`.
    under a revisioned name such as `Sensor_Input_RC_R1`.
 4. Save the matching placement and routing to the same block from PCB Editor
    when layout matters. Add a `README.md` to the `.kicad_block` folder.
-5. Validate from the ECAD authoring checkout:
+5. Copy the new revision directory into `blocks/HLUPV_Blocks.kicad_blocks`
+   in the ECAD authoring checkout. Validate there:
 
    ```sh
    uv run --locked python tools/library.py check

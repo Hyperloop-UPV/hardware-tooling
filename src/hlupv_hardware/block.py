@@ -55,7 +55,9 @@ def initialize(
     with TemporaryDirectory(prefix=".hw-block-", dir=destination.parent) as temp:
         staging = Path(temp) / "workbench"
         shutil.copytree(TEMPLATE, staging)
-        _point_blocks_at_authoring(staging, authoring)
+        local = staging / "design" / BLOCKS
+        local.mkdir(parents=True)
+        (local / ".gitkeep").touch()
         git(staging, "init", "--initial-branch=main")
         git(staging, "add", "--", ".")
         git(staging, "commit", "-m", "Initialize design-block workbench")
@@ -112,20 +114,10 @@ def initialize(
         "library_tag": library_tag,
         "preview": bool(preview_commit),
         "next": (
-            "Set KiCad environment variable HLUPV_ECAD_AUTHORING to "
-            f"{authoring}, then open {destination / 'design/Board.kicad_pro'}. "
+            f"Open {destination / 'design/Board.kicad_pro'}. "
+            f"Copy finished block revisions from design/{BLOCKS} to {authoring / BLOCKS}. "
             f"ECAD base: {library_tag or preview_commit}"
             f"{' (provisional preview)' if preview_commit else ''}. "
             "Use `hw library add <part IDs>` here to preview draft parts."
         ),
     }
-
-
-def _point_blocks_at_authoring(root: Path, authoring: Path) -> None:
-    # Keep project data portable. KiCad expands this variable at runtime;
-    # never commit a machine-specific authoring path into the table.
-    table = root / "design/design-block-lib-table"
-    text = table.read_text(encoding="utf-8")
-    expected = '"${HLUPV_ECAD_AUTHORING}/blocks/HLUPV_Blocks.kicad_blocks"'
-    if text.count(expected) != 1 or not (authoring / BLOCKS).is_dir():
-        raise HardwareError(f"Unexpected design-block table template: {table}")

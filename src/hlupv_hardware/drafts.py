@@ -66,7 +66,7 @@ def _direct(node, name):
     ]
 
 
-def _local_assets(root, workspace, record):
+def _local_assets(root, workspace, record, *, reuse=True, local_name=None):
     source_assets = review.assets(workspace, record)
     record_path = Path("parts") / record["part_id"] / f"{record['revision']}.json"
     symbol_path = catalogue.SYMBOLS / f"{record['part_id']}_R{record['revision']}.kicad_sym"
@@ -82,14 +82,20 @@ def _local_assets(root, workspace, record):
 
     try:
         symbol_data = source_assets.get(symbol_path)
-        draft_footprint = _draft_footprint_name(record) if footprint_path else None
+        # A PCB-only artifact needs a native draft namespace of its own.
+        shared = reuse and bool(footprint_path and symbol_data) and all(
+            (target := catalogue.safe_path(root, Path("design/ecad-library") / path)).is_file()
+            and target.read_bytes() == data
+            for path, data in source_assets.items() if path.is_relative_to(catalogue.FOOTPRINTS)
+        )
+        draft_footprint = (local_name or _draft_footprint_name(record)) if footprint_path else None
         if symbol_data is not None:
             symbol = sexpdata.loads(symbol_data.decode("utf-8-sig"))
             symbol_forms = _direct(symbol, "symbol")
             if len(symbol_forms) != 1:
                 raise ValueError("expected one symbol")
             for field in _direct(symbol_forms[0], "property"):
-                if len(field) >= 3 and field[1] == "Footprint":
+                if len(field) >= 3 and field[1] == "Footprint" and not shared:
                     field[2] = (
                         f"HLUPV_DraftFootprints:{draft_footprint}" if draft_footprint else ""
                     )
@@ -98,7 +104,12 @@ def _local_assets(root, workspace, record):
                 sexpdata.dumps(symbol).replace("\r\n", "\n") + "\n"
             ).encode()
 
-        if footprint_path:
+        if shared:
+            local_record = dict(record, footprint_library="HLUPV_Footprints")
+            result[Path("design/drafts") / record_path] = (
+                json.dumps(local_record, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+            ).encode()
+        elif footprint_path:
             footprint = sexpdata.loads(source_assets[footprint_path].decode("utf-8-sig"))
             if not isinstance(footprint, list) or not footprint or footprint[0] != sexpdata.Symbol("footprint"):
                 raise ValueError("expected a KiCad footprint")
@@ -135,16 +146,62 @@ def _local_assets(root, workspace, record):
     return result
 
 
-def _write_local(root, files, *, replace=False):
+def promotion_diff(root):
+    """Compare the pinned revision in the local namespace; never change placements."""
+    library = root / "design/ecad-library"
+    result = {}
+    for local in _local_records(root):
+        relative = Path("parts") / local["part_id"] / f"{local['revision']}.json"
+        path = catalogue.safe_path(library, relative)
+        if not path.is_file():
+            continue
+        released = catalogue.read_record(path.read_bytes(), relative)
+        expected = _local_assets(root, library, released,
+                                 reuse=bool(local.get("footprint_library")),
+                                 local_name=local["footprint"])
+        metadata = Path("design/drafts") / relative
+        normalized = json.loads(expected.pop(metadata))
+        changed = sorted(key for key in normalized.keys() | local.keys()
+                         if normalized.get(key) != local.get(key))
+        assets = []
+        for item, data in expected.items():
+            current = catalogue.safe_path(root, item)
+            if not current.is_file() or current.read_bytes() != data:
+                assets.append(item.as_posix())
+        result[catalogue.label(local)] = {"record_changes": changed, "cad_changes": assets}
+    return result
+
+
+def _owned(record):
+    part = record["part_id"]
+    rev = record["revision"]
+    yield DRAFT_PARTS / part / f"{rev}.json"
+    if record.get("record_type") != "artifact" or record.get("symbol"):
+        yield DRAFT_SYMBOLS / f"{part}_R{rev}.kicad_sym"
+    name = record["footprint"]
+    if name and record.get("footprint_library") != "HLUPV_Footprints":
+        yield DRAFT_FOOTPRINTS / f"{name}.kicad_mod"
+        for model in record.get("models", []):
+            yield DRAFT_MODELS / name / model
+
+
+def _write_local(root, files, *, owned=(), dry_run=False):
     targets = {catalogue.safe_path(root, path): data for path, data in files.items()}
+    replace = {catalogue.safe_path(root, path) for path in owned}
+    stale = replace - targets.keys()
     previous = {}
+    for path in stale:
+        if path.exists():
+            previous[path] = path.read_bytes()
     for path, data in targets.items():
         if path.is_symlink() or path.is_junction():
             raise HardwareError(f"Refusing linked draft asset: {path}")
         if path.exists() and path.read_bytes() != data:
-            if not replace:
+            if path not in replace:
                 raise HardwareError(f"Board-local draft asset already differs: {path}")
             previous[path] = path.read_bytes()
+    if dry_run:
+        return
     created = []
     changed = []
     try:
@@ -159,6 +216,10 @@ def _write_local(root, files, *, replace=False):
                 created.append(path)
             with path.open(mode) as stream:
                 stream.write(data)
+        for path in stale:
+            if path in previous:
+                path.unlink()
+                changed.append(path)
     except OSError as error:
         for path in reversed(changed):
             path.write_bytes(previous[path])
@@ -167,13 +228,17 @@ def _write_local(root, files, *, replace=False):
         raise HardwareError(f"Could not write board-local draft snapshot: {error}") from error
 
 
-def _draft_is_used(root, record):
+def _draft_is_used(root, record, *, shared=False):
     part_id = record["part_id"]
     revision = record["revision"]
     symbol_id = f"HLUPV_Drafts:{part_id}_R{revision}"
-    footprint_id = _draft_footprint_name(record)
+    name = record["footprint"]
+    footprint_id = (f"HLUPV_DraftFootprints:{name}"
+                    if name and not record.get("footprint_library") else None)
     for suffix in (".kicad_sch", ".kicad_pcb"):
         for path in (root / "design").rglob(f"*{suffix}"):
+            if path.is_relative_to(root / "design/ecad-library"):
+                continue
             if path.is_symlink() or path.is_junction():
                 raise HardwareError(f"Refusing linked design file while checking draft use: {path}")
             try:
@@ -181,47 +246,48 @@ def _draft_is_used(root, record):
             except Exception as error:
                 raise HardwareError(f"Cannot check draft references in {path}: {error}") from error
             tag = "symbol" if suffix == ".kicad_sch" else "footprint"
-            for node in _walk_forms(parsed, tag):
-                if suffix == ".kicad_sch":
-                    if any(
-                        len(item) >= 2
-                        and item[0] in {sexpdata.Symbol("lib_id"), sexpdata.Symbol("lib_name")}
-                        and item[1] == symbol_id
-                        for item in node[1:]
-                        if isinstance(item, list)
-                    ):
+            for node in _direct(parsed, tag):
+                if suffix == ".kicad_sch" and any(
+                    len(item) >= 2 and item[1] == symbol_id
+                    for kind in ("lib_id", "lib_name") for item in _direct(node, kind)
+                ):
+                    return True
+                if shared:
+                    fields = {p[1]: p[2] for p in _direct(node, "property") if len(p) >= 3}
+                    if fields.get("Part ID") == part_id and fields.get("Part Revision") == str(revision):
                         return True
-                elif len(node) >= 2 and node[1] == footprint_id:
+                    if fields.get("Part ID") and not list(_walk_forms(node, "variant")):
+                        continue
+                if footprint_id and any(
+                    len(prop) >= 3 and prop[1:3] == ["Footprint", footprint_id]
+                    for prop in _direct(node, "property")
+                ):
+                    return True
+                for override in _walk_forms(node, "variant"):
+                    for field in _direct(override, "field"):
+                        if (footprint_id and any(n[1] == "Footprint" for n in _direct(field, "name"))
+                                and any(v[1] == footprint_id for v in _direct(field, "value"))):
+                            return True
+                if suffix == ".kicad_pcb" and footprint_id and len(node) >= 2 and node[1] == footprint_id:
                     return True
     return False
 
 
-def _remove_local(root, records):
+def _exclusive(before, records):
+    keep = {path for record in before if record not in records for path in _owned(record)}
+    return {path for record in records for path in _owned(record)} - keep
+
+
+def _remove_local(root, before, records, dry_run):
+    owned = _exclusive(before, records)
     for record in records:
-        if _draft_is_used(root, record):
+        shared = any(path.suffix == ".kicad_mod" and path not in owned for path in _owned(record))
+        if _draft_is_used(root, record, shared=shared):
             raise HardwareError(
                 f"{catalogue.label(record)} is still placed in a schematic or PCB; "
                 "replace/remove the instance before removing its snapshot."
             )
-    targets = []
-    for record in records:
-        targets.extend(
-            [
-                DRAFT_PARTS / record["part_id"] / f"{record['revision']}.json",
-                DRAFT_SYMBOLS / f"{record['part_id']}_R{record['revision']}.kicad_sym",
-            ]
-        )
-        footprint = record.get("footprint")
-        if footprint:
-            targets.append(DRAFT_FOOTPRINTS / f"{footprint}.kicad_mod")
-            targets.extend((DRAFT_MODELS / footprint).glob("*"))
-    for relative in targets:
-        path = catalogue.safe_path(root, relative)
-        if path.is_symlink() or path.is_junction():
-            raise HardwareError(f"Refusing linked draft asset: {path}")
-    for relative in targets:
-        path = root / relative
-        path.unlink(missing_ok=True)
+    _write_local(root, {}, owned=owned, dry_run=dry_run)
 
 
 def _walk_forms(node, name):
@@ -240,13 +306,10 @@ def edit(root, folder, queries, workspace=None, *, remove=False, refresh=False, 
         removals = []
         for query in queries:
             removals.append(catalogue.resolve(before, query))
+        _remove_local(root, before, removals, dry_run)
         if dry_run:
-            for record in removals:
-                if _draft_is_used(root, record):
-                    raise HardwareError(f"{catalogue.label(record)} is still placed; remove its instances first.")
             return {"action": "would remove board-local draft snapshots",
                     "drafts": [catalogue.label(record) for record in removals]}
-        _remove_local(root, removals)
         return {
             "action": "removed board-local draft snapshots",
             "drafts": [catalogue.label(record) for record in removals],
@@ -263,16 +326,24 @@ def edit(root, folder, queries, workspace=None, *, remove=False, refresh=False, 
             if refresh and catalogue.label(record) not in current:
                 raise HardwareError(f"{catalogue.label(record)} is not a board-local draft; use add first.")
             selected_records.append(record)
-            for path, data in _local_assets(root, workspace, record).items():
+            old = current.get(catalogue.label(record))
+            reuse = not old or bool(old.get("footprint_library"))
+            for path, data in _local_assets(root, workspace, record, reuse=reuse).items():
                 previous = selected_assets.setdefault(path, data)
                 if previous != data:
                     raise HardwareError(f"Draft snapshots disagree on {path}.")
+        old = [current[catalogue.label(r)] for r in selected_records] if refresh else []
+        owned = _exclusive(before, old)
+        for record in old:
+            retired = (set(_owned(record)) & owned) - selected_assets.keys()
+            if any(path.suffix in {".kicad_mod", ".kicad_sym"} for path in retired) and _draft_is_used(root, record):
+                raise HardwareError(f"Refresh would remove placed CAD for {catalogue.label(record)}.")
+        _write_local(root, selected_assets, owned=owned, dry_run=dry_run)
         if dry_run:
             return {
                 "action": "would add board-local snapshots",
                 "drafts": [catalogue.label(record) for record in selected_records],
             }
-        _write_local(root, selected_assets, replace=refresh)
         return {
             "action": (
                 "refreshed board-local draft snapshots"

@@ -460,7 +460,7 @@ authoring checkout:
 
 ```sh
 hw --workspace ~/Projects/HyperloopUPV/hardware/ecad-library \
-  block init ~/Projects/HyperloopUPV/block-workbench --library-tag v0.2.0
+  block init ~/Projects/HyperloopUPV/block-workbench --library-tag "$ECAD_TAG"
 cd ~/Projects/HyperloopUPV/block-workbench
 hw --workspace ~/Projects/HyperloopUPV/hardware/ecad-library library add HLUPV-PART-ID
 ```
@@ -470,9 +470,10 @@ commit as the ECAD submodule pin. To deliberately use an unreleased base, pass
 `--preview-commit <full-SHA>` instead; the resulting workbench is provisional.
 Never rely on the current default branch as an implicit base.
 
-Set KiCad's `HLUPV_ECAD_AUTHORING` path in **Preferences → Configure Paths**
-to the authoring checkout reported by `hw block init`. The project table uses
-this variable rather than committing a machine-specific absolute path.
+Set `ECAD_TAG` to a published release with an attested v2 manifest.
+The editable block library lives in `design/blocks/HLUPV_Blocks.kicad_blocks`
+inside the workbench. Commit it for handoff. Copy completed new revisions to
+the authoring clone's `blocks/HLUPV_Blocks.kicad_blocks` for independent review.
 
 Create draft parts in the authoring checkout with `hw part new ... --no-submit`.
 Then use `hw library add` in the workbench to preview those parts while
@@ -488,11 +489,9 @@ interface and assumptions. Validate from the ECAD checkout:
 uv run --locked python tools/library.py check
 ```
 
-For reproducible checkpoints, commit work-in-progress block files to a
-feature branch in `ecad-library`. A collaborator can check out that commit and
-run `hw --workspace <their-checkout> block init PATH` to get a workbench
-pointing at their copy. Commit draft parts in the same authoring checkout and
-share their `hw part` branches if they are needed by collaborators. Submit
+For reproducible checkpoints, commit work-in-progress block files to the
+workbench alongside its pin and draft snapshots. Collaborators can check out
+that commit with submodules. Submit
 component PRs with `hw part submit`; submit block changes through a normal
 `ecad-library` PR. Published block revisions are immutable, so revise them
 under a new `_R2`, `_R3`, etc. name.

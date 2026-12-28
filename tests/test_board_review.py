@@ -181,6 +181,33 @@ class Drawings(unittest.TestCase):
         )
         self.assertEqual(boolean["value"], True)
 
+    def test_purchase_spec_artifacts_and_position_subset(self):
+        source = self.root / "bom.csv"
+        target = self.root / "requirements-bom.json"
+        positions = self.root / "pos.csv"
+        with source.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=exports.BOM_LABELS)
+            writer.writeheader()
+            for ref in ("J1", "TP1", "J2"):
+                writer.writerow({"Refs": ref, "Part ID": "HLUPV-" + ref, "Part Revision": "1",
+                                 "Qty": "1", "Footprint": "Shared"})
+        positions.write_text(exports.POSITION_HEADER + "\nJ1,,Shared,1,1,0,top\nTP1,,Shared,2,1,0,top\n")
+        exports._requirements_bom(
+            source, target, None, exports.BOM_FIELDS, exports.BOM_LABELS,
+            design_id="TEST-01", board_commit=None, library_commit=None, positions=positions,
+            records={("HLUPV-J1", "1"): {"purchase_spec": "rated for 2 A"},
+                     ("HLUPV-TP1", "1"): {"record_type": "artifact", "artifact_type": "electrical"}},
+        )
+        data = json.loads(target.read_text())
+        self.assertEqual(data["components"][0]["purchase_spec"], "rated for 2 A")
+        self.assertEqual(data["mounted_without_position"], ["J2"])
+        self.assertNotIn("TP1", source.read_text() + positions.read_text() + target.read_text())
+        for ref in ("J1", "DNP1"):
+            rows = f"J1,,Shared,1,1,0,top\n{ref},,Shared,1,1,0,top\n"
+            positions.write_text(exports.POSITION_HEADER + "\n" + rows)
+            with self.assertRaisesRegex(HardwareError, "non-populated"):
+                exports._reconcile_positions(positions, data["components"])
+
     def test_requirements_bom_keeps_per_reference_custom_requirements(self):
         project = self.root / "design/Demo.kicad_pro"
         schematic = project.with_suffix(".kicad_sch")

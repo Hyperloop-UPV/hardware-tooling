@@ -63,7 +63,6 @@ jobs:
         env:
           TOOLING_SHA: ${{ job.workflow_sha }}
           ASSEMBLY_REVISION: ${{ inputs.assembly_revision }}
-          PUBLISH: ${{ inputs.publish }}
           GH_TOKEN: ${{ github.token }}
         run: uv run --locked python -m ci.manufacturing_release
       - name: Keep the exact candidate for review
@@ -93,6 +92,7 @@ jobs:
       - name: Require independent approval for this run
         env:
           GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA: ${{ needs.stage.outputs.manifest_sha }}
         run: |
           set -o pipefail
           if [ "$GITHUB_RUN_ATTEMPT" != "1" ]; then
@@ -100,11 +100,12 @@ jobs:
             exit 1
           fi
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
-            jq -e --arg actor "$GITHUB_ACTOR" '
-              any(.[]; .state == "approved" and
+            jq -e --arg actor "$GITHUB_ACTOR" --arg digest "$MANIFEST_SHA" --arg run "$GITHUB_RUN_ID" '
+              [.[] | select(.state == "approved" and
                 (.user.login | ascii_downcase) != ($actor | ascii_downcase) and
-                any(.environments[]; .name == "manufacturing-release"))
-            ' >/dev/null
+                any(.environments[]; .name == "manufacturing-release")) | .user.login]
+              | select(length > 0) | {approvers: ., manifest_sha256: $digest, run_id: $run}
+            ' > approval.json
       - name: Verify main review and required CI rules
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,7 +121,7 @@ jobs:
             and any(.[]; .type == "required_status_checks" and
               .parameters.strict_required_status_checks_policy and
               (["Verified parts", "Board review / KiCad checks"] -
-                [.parameters.required_status_checks[].context] | length == 0))
+                [.parameters.required_status_checks[] | select(.integration_id == 15368) | .context] | length == 0))
             and any(.[]; .type == "deletion")
             and any(.[]; .type == "non_fast_forward")
           ' <<<"$rules" >/dev/null; then
@@ -166,7 +167,7 @@ jobs:
           # Never move a tag or reuse one created outside this workflow.
           gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_ID" |
             jq -e --arg ref "refs/tags/$RELEASE_ID" 'all(.[]; .ref != $ref)' >/dev/null
-          gh release create "$RELEASE_ID" "$fabrication" "$dossier" release-manifest.json \
+          gh release create "$RELEASE_ID" "$fabrication" "$dossier" release-manifest.json ../approval.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$RELEASE_ID" \
             --notes "Manufacturing release for \`$GITHUB_SHA\`. Reviewed in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_ID" --jq '.object.sha' |

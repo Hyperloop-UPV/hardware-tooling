@@ -95,7 +95,8 @@ def archive(root, target, *, preview=False):
     project, settings = board.project(root)
     design, revision = identity(project, settings, preview=preview)
     pcb = project.with_suffix(".kicad_pcb")
-    count = stackup.inspect(pcb.read_bytes())[0]
+    count = (len(stackup.preview_layers(pcb.read_bytes())) if preview
+             else stackup.inspect(pcb.read_bytes())[0])
     layers = stackup.copper_names(count) + [
         "F.Mask",
         "B.Mask",

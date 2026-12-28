@@ -121,10 +121,12 @@ def resolve(items, query):
     return matches[0]
 
 
-def search(root, query):
+def search(root, query, *, context=None):
     results = {}
     incomplete = {}
-    baseline = set(
+    notes = safe_path(root, Path("advisories.json"))
+    advisories = json.loads(notes.read_bytes()) if notes.is_file() else {}
+    baseline = set() if context else set(
         git(root, "ls-tree", "-r", "--name-only", "refs/heads/main", "--", "parts").splitlines()
     )
     for record in records(root, incomplete=incomplete):
@@ -171,7 +173,8 @@ def search(root, query):
                 "purchase_spec": record.get("purchase_spec"),
                 "manufacturer_parts": record.get("manufacturer_parts", []),
                 "datasheet": record.get("datasheet"),
-                "status": (
+                "advisory": advisories.get(label(record)),
+                "status": context or (
                     "published"
                     if paths(record["part_id"], record["revision"], record["footprint"],
                              record.get("models", []))[0].as_posix() in baseline
@@ -221,7 +224,7 @@ def new(root, args):
 
 
 def _new(root, args, download_models=None):
-    items = list(records(root))
+    items = list(records(root, incomplete={}))
     while True:
         identifier = "HLUPV-" + "".join(secrets.choice(ALPHABET) for _ in range(8))
         if not (root / "parts" / identifier).exists():
@@ -345,15 +348,14 @@ def _new(root, args, download_models=None):
             if existing_path.is_file():
                 model_source = existing_path.read_bytes()
                 source_path = existing_path
-        if model_source is None:
-            raise HardwareError(f"Missing shared footprint file for {fp_name}.")
-        fp_data, model_data = kicad_assets.localize_footprint_models(
-            model_source,
-            args.footprint_name or fp_name,
-            root=root,
-            source_path=source_path,
-            downloaded=download_models,
-        )
+        if model_source is not None:
+            fp_data, model_data = kicad_assets.localize_footprint_models(
+                model_source,
+                args.footprint_name or fp_name,
+                root=root,
+                source_path=source_path,
+                downloaded=download_models,
+            )
     model_names = sorted(model_data)
     record_path, symbol_path, *footprint_files = paths(
         identifier, 1, fp_name, model_names
@@ -361,14 +363,14 @@ def _new(root, args, download_models=None):
     fp_path = footprint_files[0] if footprint_files else None
     existing = [p for p in items if p["footprint"] == fp_name]
     template_type = args.kind if args.kind != "other" else "component"
-    if args.template and any(
+    if args.template and template_type != "component" and any(
         p.get("record_type") == "template"
         and p.get("template_type") == template_type
         and p["footprint"] == fp_name
         for p in items
     ):
         raise HardwareError(f"Existing {template_type} template for {fp_name}.")
-    updates = set()
+    localize = None
     if fp_path is not None:
         target = safe_path(root, fp_path)
         if target.exists() and fp_data is not None:
@@ -377,10 +379,12 @@ def _new(root, args, download_models=None):
                 raise HardwareError(
                     f"Different land pattern already exists: {fp_name}. Review it before reuse."
                 )
-            if target_data == fp_data:
-                fp_data = None
+            # Only localize model paths on a fresh manually authored land pattern.
+            if (source_path and not existing and target_data != fp_data
+                    and not git(root, "ls-tree", "refs/heads/main", "--", fp_path.as_posix())):
+                localize = fp_path
             else:
-                updates.add(fp_path)
+                fp_data = None
         if existing:
             fp_origin = existing[0]["provenance"]["footprint"]
             if not target.is_file():
@@ -462,9 +466,7 @@ def _new(root, args, download_models=None):
             record["provenance"]["footprint"]["source"] += f"; {model_provenance}"
     files[record_path] = (json.dumps(record, indent=2, ensure_ascii=False) + "\n").encode()
     for path in files:
-        if path in updates:
-            continue
-        if safe_path(root, path).exists():
+        if safe_path(root, path).exists() and path != localize:
             raise HardwareError(f"Already exists: {path}")
     missing = [
         str(p)
@@ -481,22 +483,17 @@ def _new(root, args, download_models=None):
         missing.append("complete purchase_spec in the record")
     if not args.dry_run:
         created = []
-        replaced = []
         try:
             for path, content in files.items():
                 destination = root / path
                 destination.parent.mkdir(exist_ok=True, parents=True)
-                if path in updates:
-                    replaced.append((destination, destination.read_bytes()))
-                    mode = "wb"
-                else:
-                    created.append(destination)
-                    mode = "xb"
-                with destination.open(mode) as out:
+                with destination.open("wb" if path == localize else "xb") as out:
+                    if path != localize:
+                        created.append(destination)
                     out.write(content)
         except OSError:
-            for destination, content in reversed(replaced):
-                destination.write_bytes(content)
+            if localize:
+                (root / localize).write_bytes(model_source)
             for destination in reversed(created):
                 destination.unlink(missing_ok=True)
             raise
@@ -515,6 +512,6 @@ def _new(root, args, download_models=None):
 
 
 def compatibility(root, requirement, candidate):
-    items = list(records(root))
+    items = list(records(root, incomplete={}))
     a, b = resolve(items, requirement), resolve(items, candidate)
     return {"requirement": label(a), "candidate": label(b), "result": compare(a, b)}

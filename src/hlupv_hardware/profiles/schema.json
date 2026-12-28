@@ -77,27 +77,24 @@
       "additionalProperties": false,
       "required": [
         "schema_version", "id", "manufacturer", "service", "construction",
-        "limits", "configuration", "sources"
+        "limits", "configuration", "sources", "qualification"
       ],
       "properties": {
         "schema_version": {"const": 3},
         "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
         "manufacturer": {"$ref": "#/$defs/text"},
         "service": {"$ref": "#/$defs/text"},
+        "qualification": {"enum": ["synthetic", "pending", "qualified"]},
         "sponsorship": {"type": "string"},
         "notes": {"type": "string"},
         "unknowns": {"type": "array", "items": {"$ref": "#/$defs/text"}},
         "not_applicable": {
-          "type": "array",
-          "uniqueItems": true,
-          "items": {
-            "enum": [
-              "min_track_width_mm", "min_clearance_mm",
-              "min_copper_edge_clearance_mm", "min_hole_clearance_mm",
-              "min_hole_to_hole_mm", "min_drill_mm",
-              "min_annular_ring_mm", "min_via_diameter_mm"
-            ]
-          }
+          "type": "object",
+          "propertyNames": {"enum": [
+            "min_hole_clearance_mm", "min_hole_to_hole_mm", "min_drill_mm",
+            "min_annular_ring_mm", "min_via_diameter_mm"
+          ]},
+          "additionalProperties": {"$ref": "#/$defs/text"}
         },
         "configuration": {
           "type": "object",

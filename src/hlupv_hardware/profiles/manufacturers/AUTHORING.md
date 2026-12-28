@@ -31,10 +31,10 @@ structure. Never use example dimensions to fill gaps in supplier data.
    `mask_mm` applies to each face. Check that copper, dielectrics and both
    masks sum to a value inside the quoted tolerance. Confirm electrical
    data at the relevant frequency.
-6. Put explanatory unresolved issues in `unknowns`. Every supported `limits`
-   key is required by schema version 3: use a positive number only when the
-   value is sourced, otherwise use `null`. List a key in `not_applicable` only
-   when the specified service/process genuinely does not use that feature;
+6. Put explanatory unresolved issues in `unknowns`. For every supported
+   `limits` key use a positive number only when the value is sourced,
+   otherwise use `null`. Map a key in `not_applicable` to a nonempty
+   explanation only when the service and board genuinely omit that feature;
    the corresponding limit must still be `null`. A missing applicable limit
    is unknown and blocks fabrication qualification. Set `stackup` to `null`
    if it cannot be established; that also blocks qualification. For
@@ -49,6 +49,9 @@ structure. Never use example dimensions to fill gaps in supplier data.
    confirm sponsorship terms. Validation cannot verify source accuracy.
    Partial profiles can inform design-time constraints but never authorize
    fabrication while applicable supplier data is unknown.
+   Keep fixtures `synthetic`. Set `qualification` to `pending` while
+   collecting real data. Only mark an independently reviewed, complete
+   service `qualified`. Staging checks the status and applicable evidence.
    Put the reviewed file here as `<id>.json` and submit it for review.
    The test suite checks every bundled file. The next installed version
    exposes it through `hw profile list`. Existing boards retain their copy.
