@@ -5,9 +5,7 @@ edit and commit a board with its exact shared-library pin. Online review,
 release attestation and publication still require GitHub. Do not treat a local
 export or a green local check as manufacturing approval.
 
-For rollout order, support boundaries and the architectural rationale see
-the [architecture review](architecture-audit.md). Record the board SHA,
-ECAD release tag and commit, independent verifier SHA, tooling SHA and
+Record the board SHA, ECAD release tag and commit, independent verifier SHA, tooling SHA and
 KiCad version with each review. `hw doctor` reports the verifier and
 installed source commit for Git installs or editable checkouts. A wheel
 without source metadata reports `unavailable`.
@@ -58,7 +56,7 @@ The strict **Verified parts** workflow checks publication and attestation.
   verified ECAD pin. Promote each symbol and footprint deliberately in KiCad,
   preserve placement and instance fields, then remove only the unused local
   snapshot. With Git alone, check out the approved pin and perform the same
-   explicit per-instance update; do not globally replace pending drafts.
+  explicit per-instance update; do not globally replace pending drafts.
 - `hw part search --board <query>` searches the clean pin and committed or
   working draft records separately. It works offline without an authoring
   clone. After committing a new pin, `hw library status` lists changed

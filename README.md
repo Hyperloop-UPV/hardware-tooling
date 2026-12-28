@@ -498,10 +498,6 @@ under a new `_R2`, `_R3`, etc. name.
 
 ## Development
 
-See the [architecture audit and rollout checks](docs/architecture-audit.md)
-for the supported repository combination, test scope and remaining
-qualification work.
-
 From a tooling checkout, `uv run --locked hw ...` runs that source directly.
 To test the installer locally before publication:
 
