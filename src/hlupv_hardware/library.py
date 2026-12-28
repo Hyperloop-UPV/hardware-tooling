@@ -72,7 +72,8 @@ def ready(root):
 
 
 def edit(root, queries, workspace=None, *, remove=False, refresh=False, dry_run=False):
-    if ready(root)["state"] != "matched":
+    state = ready(root)
+    if state["state"] != "matched" or state["dirty"]:
         raise HardwareError("Run `hw library sync` before editing the draft list.")
     return drafts.edit(
         root,

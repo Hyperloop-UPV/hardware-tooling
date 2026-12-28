@@ -42,6 +42,22 @@ def pcb(layers=2):
 
 
 class InputTests(unittest.TestCase):
+    def test_preview_layer_table_needs_no_profile_or_stackup(self):
+        self.assertEqual(len(stackup.preview_layers(pcb(8).replace(b"20260206", b"20260207"))), 8)
+        with self.assertRaisesRegex(HardwareError, "2, 4 or 6"):
+            stackup.inspect(pcb(8))
+
+    def test_unknown_limits_never_relax_board_minima(self):
+        data = fab.initialize(2)
+        for limits in ({}, {"min_track_width_mm": None}):
+            hard, _ = fab.resolve(data, limits)
+            self.assertEqual(hard["min_track_width_mm"], 0.2)
+            self.assertEqual(hard["min_drill_mm"], 0.3)
+        profile = supplier()
+        profile["limits"]["min_drill_mm"] = None
+        profile["not_applicable"] = {"min_drill_mm": " "}
+        with self.assertRaises(HardwareError):
+            fab.validate(profile, "manufacturer")
     def test_schema_and_packaged_inputs(self):
         Draft202012Validator.check_schema(fab.SCHEMA)
         for file in ("defaults.json", "example.json"):
@@ -222,11 +238,7 @@ class ProfileTests(unittest.TestCase):
         partial["limits"].pop("min_track_width_mm")
         for field in ("min_drill_mm", "min_annular_ring_mm", "min_via_diameter_mm"):
             partial["limits"][field] = None
-        partial["not_applicable"] = [
-            "min_drill_mm",
-            "min_annular_ring_mm",
-            "min_via_diameter_mm",
-        ]
+        partial["not_applicable"] = {"min_drill_mm": "no drilling offered"}
         partial["construction"]["stackup"] = None
         self.file.write_text(json.dumps(partial))
         compared = self.invoke(
@@ -238,6 +250,10 @@ class ProfileTests(unittest.TestCase):
         self.assertIn("construction.stackup", compared["unknown_fields"])
         self.assertIn("construction.stackup", compared["applicable_fields"])
         self.assertFalse(compared["ok"])
+        self.assertIn("cannot mark N/A", compared["conflicts"][0])
+        self.assertEqual(compared["limits_mm"]["min_track_width_mm"], 0.2)
+        partial.pop("not_applicable")
+        self.file.write_text(json.dumps(partial))
         applied = self.invoke("apply", self.file.name, status=1)
         self.assertIn("partial settings", applied["action"])
         self.assertFalse(ops.saved_status(self.root)["ok"])
@@ -339,15 +355,21 @@ class ProfileTests(unittest.TestCase):
         edited["board"]["design_settings"]["rules"]["min_clearance"] = 0.4
         self.pro.write_text(json.dumps(edited))
         before = self.state()
-        self.assertTrue(self.invoke("check", status=1)["settings_changed_outside_tool"])
-        self.invoke("apply", status=1)
+        self.assertTrue(self.invoke("check")["settings_changed_outside_tool"])
         self.assertEqual(self.state(), before)
-        self.invoke("apply", "--replace-settings")
+        inputs = fab.read(self.local)
+        del inputs["applied"]
+        self.local.write_text(json.dumps(inputs))
+        self.invoke("check")
+        edited["board"]["design_settings"]["rules"]["min_clearance"] = 0.01
+        self.pro.write_text(json.dumps(edited))
+        self.assertIn("rules.min_clearance", self.invoke("check", status=1)["unmet_rules"])
+        self.invoke("apply")
         self.invoke("check")
         profile = fab.read(self.snapshot)
         profile["sponsorship"] = "Updated agreement"
         self.snapshot.write_text(json.dumps(profile))
-        self.assertTrue(self.invoke("check", status=1)["inputs_changed"])
+        self.assertTrue(self.invoke("check")["inputs_changed"])
         self.invoke("apply")
         self.assertTrue(ops.saved_status(self.root)["ok"])
         self.snapshot.unlink()

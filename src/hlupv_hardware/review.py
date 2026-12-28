@@ -16,7 +16,7 @@ from .tools import HardwareError, git, run
 
 REPOSITORY = "Hyperloop-UPV/ecad-library"
 # Independently reviewed verifier. Never import code from a working tree or a draft.
-VERIFIER = "d3cd6f5b18ee38661d33e7886d1daaeb00fdd379"
+VERIFIER = "52cc7d64a86984483b120d8c6592ed7acc997831"
 
 
 def is_canonical_remote(url):
@@ -89,7 +89,8 @@ def verifier(root, code, *args):
 def validate(root, candidate):
     verifier(
         root,
-        "from tools.library import collect_library\ncollect_library(Path(sys.argv[2]))",
+        "from tools.library import collect_library, check_frozen_files\n"
+        "root = Path(sys.argv[2])\ncollect_library(root)\ncheck_frozen_files(root, 'HEAD')",
         str(candidate),
     )
 
@@ -122,11 +123,12 @@ def status(root):
         )
         if paths[0].as_posix() in baseline:
             continue
-        head = branch(record)
+        if record.get("record_type") == "artifact" and record.get("symbol") is None:
+            paths = (paths[0], *paths[2:])
         missing = [str(p) for p in paths if not catalogue.safe_path(root, p).is_file()]
         drafts[catalogue.label(record)] = {
             "description": record.get("description"),
-            "snapshot": snapshots.get(head),
+            "snapshot": snapshots.get(branch(record)),
             "missing": missing,
         }
     return {
@@ -216,8 +218,11 @@ def retirement_advisory(root, record):
     ref = "refs/heads/" + branch(record)
     local = git(root, "for-each-ref", "--format=%(objectname)", ref) or None
     remote = git(root, "ls-remote", "--heads", "origin", ref).split()
+    registry = catalogue.safe_path(root, Path("advisories.json"))
+    notes = json.loads(registry.read_bytes()) if registry.is_file() else {}
     return {
         "part": catalogue.label(record),
+        "advisory": notes.get(catalogue.label(record)),
         "published_on_main": published,
         "local_snapshot": local,
         "remote_snapshot": remote[0] if remote else None,
@@ -246,7 +251,7 @@ def assets(root, record):
         src = catalogue.safe_path(root, path)
         if not src.is_file():
             raise HardwareError(f"Finish {src} before creating a snapshot.")
-        result[path] = src.read_bytes().replace(b"\r\n", b"\n")
+        result[path] = src.read_bytes()
     spec = Passive.from_record(record)
     if spec:
         try:
@@ -304,7 +309,7 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
             for path, data in files.items():
                 dst = catalogue.safe_path(candidate, path)
                 if dst.exists():
-                    existing_data = dst.read_bytes().replace(b"\r\n", b"\n")
+                    existing_data = dst.read_bytes()
                     model_path = (
                         path.parent.is_relative_to(catalogue.FOOTPRINTS)
                         and path.suffix in {".step", ".stp", ".wrl"}
@@ -319,8 +324,6 @@ def snapshot(root: Path, record, *, dry_run=False, message=None):
                         raise HardwareError(
                             f"{path} already exists on main. Use a new revision or filename."
                         )
-                    if matching_footprint:
-                        dst.write_bytes(data)
                     continue
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(data)

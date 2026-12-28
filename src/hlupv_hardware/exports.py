@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 import sexpdata
 
-from . import board, drafts, stackup
+from . import board, stackup
 from .passives import quantity
 from .tools import HardwareError, git, kicad, run
 
@@ -58,15 +58,30 @@ def _validate_csv(path, header):
             raise HardwareError(f"Unexpected columns in {path.name}; check the KiCad preset.")
 
 
-def _schematic_bom_fields(project):
+def _schematic_bom_fields(project, identities=None):
     fields = set(BOM_FIELDS)
     for path in project.parent.rglob("*.kicad_sch"):
+        if path.is_relative_to(project.parent / "ecad-library"):
+            continue
         if path.is_symlink() or path.is_junction():
             raise HardwareError(f"Refusing linked schematic while discovering BOM fields: {path}")
         try:
             root = sexpdata.loads(path.read_text(encoding="utf-8-sig"))
         except Exception as error:
             raise HardwareError(f"Cannot read schematic fields from {path}: {error}") from error
+        if identities is not None:
+            for placed in _children(root, "symbol"):
+                lib = next((p[1] for p in _children(placed, "lib_id")), "")
+                props = {p[1]: p[2] for p in _children(placed, "property")}
+                for instances in _children(placed, "instances"):
+                    for design in _children(instances, "project"):
+                        for instance in _children(design, "path"):
+                            for ref in _children(instance, "reference"):
+                                identities[ref[1]] = (
+                                    props.get("Part ID"), props.get("Part Revision"),
+                                    lib.startswith("HLUPV_Drafts:"),
+                                )
+
         def symbols(value):
             if not isinstance(value, list):
                 return
@@ -110,6 +125,10 @@ def _commit_if_clean(repository):
         return None
 
 
+def _children(node, name):
+    return [v for v in node[1:] if isinstance(v, list) and v and str(v[0]) == name]
+
+
 def _catalogue_records(root):
     records = {}
     for location in (
@@ -128,7 +147,7 @@ def _catalogue_records(root):
                 key = (record["part_id"], str(record["revision"]))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise HardwareError(f"Invalid catalogue record {path}: {error}") from error
-            records[key] = record
+            records[(*key, True) if location.parent.name == "drafts" else key] = record
     return records
 
 
@@ -160,25 +179,51 @@ def _artifact_references(pcb, records):
             for item in children(footprint, "property")
             if len(item) >= 3 and isinstance(item[1], str) and isinstance(item[2], str)
         }
-        if (fields.get("Part ID"), fields.get("Part Revision")) in identities:
+        key = fields.get("Part ID"), fields.get("Part Revision")
+        if footprint[1].startswith("HLUPV_DraftFootprints:"):
+            key = (*key, True)
+        if key in identities:
             if fields.get("Reference"):
                 references.add(fields["Reference"])
     return references
 
 
-def _exclude_artifact_positions(path, references):
+def _exclude_artifact_positions(path, references, *, header=POSITION_HEADER, column="Ref"):
     if not references:
         return
-    header = POSITION_HEADER.split(",")
+    header = header.split(",")
     with path.open(encoding="utf-8-sig", newline="") as stream:
         reader = csv.DictReader(stream)
         if reader.fieldnames != header:
             raise HardwareError(f"Unexpected columns in {path.name}; check the KiCad preset.")
-        rows = [row for row in reader if row.get("Ref") not in references]
+        rows = [row for row in reader if row.get(column) not in references]
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=header)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _reconcile_positions(path, components):
+    mounted = {item["reference"] for item in components if item["footprint"]}
+    seen = set()
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            ref = row["Ref"]
+            if ref in seen or ref not in mounted:
+                raise HardwareError(f"Duplicate or non-populated mounting position: {ref}")
+            seen.add(ref)
+    return sorted(mounted - seen)
+
+
+def manual_placements(pcb):
+    """Only explicit native position exclusions excuse missing placements at release."""
+    data = sexpdata.loads(pcb.read_text(encoding="utf-8-sig"))
+    return {
+        prop[2]
+        for footprint in _children(data, "footprint")
+        if any(sexpdata.Symbol("exclude_from_pos_files") in attr for attr in _children(footprint, "attr"))
+        for prop in _children(footprint, "property") if prop[1] == "Reference"
+    }
 
 
 def _normalized_requirement(name, raw, record, descriptor=None):
@@ -193,12 +238,14 @@ def _normalized_requirement(name, raw, record, descriptor=None):
             unit = descriptor["unit"]
             pattern = rf"(\d+(?:\.\d+)?|\.\d+)\s*([pnumkMG]?)\s*{re.escape(unit)}"
             match = re.fullmatch(pattern, raw.strip())
-            if not match:
+            if not match or len(match[1]) > 24 or Decimal(match[1]) <= 0:
                 return {"raw": raw, "type": kind, "comparison": "unknown"}
             scale = {"": 0, "p": -12, "n": -9, "u": -6, "m": -3, "k": 3, "M": 6, "G": 9}
             number = Decimal(match[1]).scaleb(scale[match[2]])
             requirement.update(unit=unit, value=format(number.normalize(), "f"))
         elif kind == "bool":
+            if raw.strip().casefold() not in {"true", "false"}:
+                return {"raw": raw, "type": kind, "comparison": "unknown"}
             requirement["value"] = raw.strip().casefold() == "true"
         else:
             requirement["value"] = raw
@@ -247,9 +294,13 @@ def _requirements_bom(
     library_commit,
     records=None,
     provisional=(),
+    identities=None,
+    positions=None,
 ):
     _validate_csv(source, ",".join(labels))
     components = []
+    seen = set()
+    artifacts = set()
     with source.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
             references = [part.strip() for part in row.get("Refs", "").split(",") if part.strip()]
@@ -270,7 +321,17 @@ def _requirements_bom(
                 for name, label in zip(fields, labels, strict=True)
             }
             part_key = (values["Part ID"], values["Part Revision"])
-            record = (records or {}).get(part_key)
+            ref = references[0]
+            if ref in seen:
+                raise HardwareError(f"Duplicate BOM reference: {ref}")
+            seen.add(ref)
+            identity = (identities or {}).get(ref)
+            draft = (identity[2] if identity and identity[:2] == part_key
+                     else values["Footprint"].startswith("HLUPV_DraftFootprints:"))
+            record = (records or {}).get((*part_key, True) if draft else part_key)
+            if record and record.get("record_type") == "artifact":
+                artifacts.add(ref)
+                continue
             descriptors = {
                 descriptor["name"]: descriptor
                 for descriptor in (record or {}).get("instance_fields", [])
@@ -301,12 +362,18 @@ def _requirements_bom(
                     "footprint": values["Footprint"] or None,
                     "quantity": 1,
                     "populated": True,
-                    "provisional": part_key in provisional if record is not None else None,
+                    "provisional": draft or part_key in provisional if record is not None else None,
+                    "purchase_spec": record.get("purchase_spec") if record else None,
                     "requirements": requirements,
                     "manufacturer_parts": manufacturer_parts,
                 }
             )
     components.sort(key=lambda item: item["reference"].casefold())
+    _exclude_artifact_positions(source, artifacts, header=",".join(labels), column="Refs")
+    missing = []
+    if positions:
+        _exclude_artifact_positions(positions, artifacts)
+        missing = _reconcile_positions(positions, components)
     target.write_text(
         json.dumps(
             {
@@ -316,6 +383,7 @@ def _requirements_bom(
                 "library_commit": library_commit,
                 "variant": variant if variant is not None else "default",
                 "status": "preview",
+                "mounted_without_position": missing,
                 "components": components,
             },
             ensure_ascii=False,
@@ -365,8 +433,7 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
 
     cli, version = kicad()
     pcb = project.with_suffix(".kicad_pcb")
-    count, _, _ = stackup.inspect(pcb.read_bytes())
-    layers = stackup.copper_names(count) + ["F.Silkscreen", "B.Silkscreen", "F.Fab", "B.Fab"]
+    layers = stackup.preview_layers(pcb.read_bytes()) + ["F.Silkscreen", "B.Silkscreen", "F.Fab", "B.Fab"]
     base = build = board.output_directory(root, output)
     if variant is not None:
         folder = board.output_directory(root, base / "variants")
@@ -380,7 +447,8 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
         bom, positions = Path(temp) / "bom.csv", Path(temp) / "positions.csv"
         requirements_bom = Path(temp) / "requirements-bom.json"
         sch = project.with_suffix(".kicad_sch")
-        bom_fields = _schematic_bom_fields(project)
+        identities = {}
+        bom_fields = _schematic_bom_fields(project, identities)
         bom_labels = _bom_labels(bom_fields)
         for editor, kind, source, target, flags in (
             (
@@ -448,7 +516,12 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
                 timeout=300,
             )
         records = _catalogue_records(root)
-        _exclude_artifact_positions(positions, _artifact_references(pcb, records))
+        artifacts = _artifact_references(pcb, records)
+        for ref, (part, revision, draft) in identities.items():
+            key = (part, revision, True) if draft else (part, revision)
+            if records.get(key, {}).get("record_type") == "artifact":
+                artifacts.add(ref)
+        _exclude_artifact_positions(positions, artifacts)
         pages = _validate_pdf(schematic)
         _validate_pdf(layout, len(layers))
         _validate_csv(bom, ",".join(bom_labels))
@@ -463,10 +536,8 @@ def review_files(root: Path, *, variant: str | None = None, output: Path | None 
             board_commit=_commit_if_clean(root),
             library_commit=_commit_if_clean(project.parent / "ecad-library"),
             records=records,
-            provisional={
-                (row["part_id"], str(row["revision"]))
-                for row in drafts.dependencies(root)
-            },
+            identities=identities,
+            positions=positions,
         )
         files = [
             path.replace(build / path.name)

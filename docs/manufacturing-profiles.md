@@ -36,7 +36,11 @@ supplier compatibility. The bundled example uses invented values for testing.
 5. `hw profile check` verifies the two saved inputs and native settings
    offline. `hw check` also runs ERC, DRC with zone refill and schematic
    parity on the actual project. Before selection, ordinary checks remain
-   available. After selection, input or settings drift fails both checks.
+   available. A weaker required rule, construction mismatch or conflict
+   fails both checks. Stronger native settings are retained. The optional
+   `applied` digests flag changes for review. Native manual configuration
+   is valid without them. Unknown applicable supplier limits fail `profile
+   check` and block staging while leaving ordinary design checks usable.
    To reapply the saved supplier after editing board requirements, omit the
    candidate: `hw profile apply --dry-run`, then `hw profile apply`.
    `hw profile deselect` removes the selected supplier snapshot and clears
@@ -44,9 +48,8 @@ supplier compatibility. The bundled example uses invented values for testing.
    settings manually or adopt them into board inputs before selecting another
    supplier.
 
-If applying would lower existing values on first adoption, replace an
-existing physical stackup on first adoption, or overwrite subsequent
-manual changes to managed settings, review the differences. Move intended
+If applying would replace an existing physical stackup on first adoption
+or after a manual edit, review the differences. Move intended
 limits into the board input. Explicitly pass `--replace-settings` to accept
 the replacement. The command checks for KiCad locks and concurrent file
 edits and rolls back earlier writes on a save failure.
@@ -77,6 +80,17 @@ when the documented process genuinely does not use that feature. Unknown
 applicable limits and unavailable physical stackup are surfaced by compare
 and prevent fabrication qualification; `not_applicable` is not a substitute
 for missing evidence.
+
+The schema 3 `qualification` field is `synthetic` for fixtures, `pending`
+while gathering evidence and `qualified` after independent engineering
+review of a specific process. Only the last is eligible for staging.
+Record hole/via process exceptions as e.g.
+`"not_applicable": {"min_via_diameter_mm": "Single-sided routing, no vias"}`.
+The corresponding supplier and board minimum must both be null or absent,
+and native features must agree. Board minima remain binding even where
+supplier information is unknown. A complete physical stackup is required
+for fabrication under the current rigid 2/4/6-layer model. Native previews
+use the KiCad layer table alone and support even counts through 32.
 
 Template updates require explicit adoption. More templates can be added later
 if repeated design needs justify them. Board categories do not select

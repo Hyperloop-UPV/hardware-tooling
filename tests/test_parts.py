@@ -457,6 +457,17 @@ class DraftWorkflow(unittest.TestCase):
         self.assertIn('(property "Current limit" ""', symbol)
         self.assertIn('(property "Voltage rating" ""', symbol)
         self.assertTrue(self.hw("part", "check", result["part"])["ok"])
+        unfinished = self.author / "parts/HLUPV-UNFINISHED/1.json"
+        unfinished.parent.mkdir()
+        unfinished.write_text("{")
+        for footprint in ("Test", "Reserved"):
+            new = self.hw("part", "new", "--template", "--symbol", "Device:R",
+                          "--footprint", footprint, "--instance-field", "Resistance",
+                          "--source", "Synthetic", "--license", "Test only", "--no-submit")
+            if footprint == "Test":
+                self.assertTrue(self.hw("part", "check", new["part"])["ok"])
+            else:
+                self.assertIn(new["footprint"], new["remaining"])
 
         with self.assertRaisesRegex(HardwareError, "at least one"):
             self.hw("part", "new", "--template", "--symbol", "Device:R", "--footprint", "Other")
@@ -602,7 +613,14 @@ class DraftWorkflow(unittest.TestCase):
         second = self.hw(*args, "--value", "2k2")
         self.assertEqual(second["footprint"], first["footprint"])
         self.assertEqual(second["provenance"]["footprint"], first["provenance"]["footprint"])
-        self.assertEqual(self.hw("library", "add", first["part"], second["part"])["files"], 8)
+        shared = (self.sub / first["footprint"]).exists()
+        self.assertEqual(self.hw("library", "add", first["part"], second["part"])["files"],
+                         4 if shared else 8)
+        if shared:
+            self.assertTrue(all(r["footprint_library"] == "HLUPV_Footprints"
+                                for r in drafts._local_records(self.board)))
+            self.hw("library", "remove", first["part"])
+            self.assertTrue((self.sub / first["footprint"]).is_file())
 
     def test_downloaded_files_and_inheritance(self):
         args = (
@@ -721,6 +739,40 @@ class DraftWorkflow(unittest.TestCase):
         self.hw("library", "remove", self.a)
         self.assertEqual(drafts.dependencies(self.board), [])
 
+    def test_native_footprints_and_variants_prevent_removal(self):
+        self.hw("library", "add", self.a)
+        record = drafts._local_records(self.board)[0]
+        record["footprint"] = "Manual"
+        path = self.board / drafts.DRAFT_PARTS / record["part_id"] / "1.json"
+        path.write_text(json.dumps(record))
+        for suffix, node in (
+            ("pcb", '(footprint "HLUPV_DraftFootprints:Manual")'),
+            ("sch", '(symbol (property "Footprint" "HLUPV_DraftFootprints:Manual"))'),
+            ("sch", '(symbol (instances (project "Board" (path "/a" (variant (name "lab") '
+                    '(field (name "Footprint") (value "HLUPV_DraftFootprints:Manual")))))))'),
+        ):
+            design = self.board / f"design/Board.kicad_{suffix}"
+            design.write_text(f"(kicad_{suffix} {node})")
+            for args in ([], ["--dry-run"]):
+                with self.assertRaisesRegex(HardwareError, "still placed"):
+                    self.hw("library", "remove", self.a, *args)
+            design.unlink()
+
+    def test_dry_run_checks_conflicts_and_refresh_removes_only_owned_models(self):
+        self.hw("library", "add", self.a)
+        record = drafts._local_records(self.board)[0]
+        path = self.board / drafts.DRAFT_PARTS / record["part_id"] / "1.json"
+        folder = self.board / drafts.DRAFT_MODELS / record["footprint"]
+        record["models"].append("obsolete.step")
+        path.write_text(json.dumps(record))
+        (folder / "obsolete.step").touch()
+        (folder / "unrelated.step").touch()
+        with self.assertRaisesRegex(HardwareError, "already differs"):
+            self.hw("library", "add", self.a, "--dry-run")
+        self.hw("library", "refresh", self.a)
+        self.assertFalse((folder / "obsolete.step").exists())
+        self.assertTrue((folder / "unrelated.step").exists())
+
     def test_release_update_keeps_pending_board_local_draft_unchanged(self):
         self.hw("library", "add", self.a, self.b)
         git(self.board, "add", "design/drafts")
@@ -758,6 +810,18 @@ class DraftWorkflow(unittest.TestCase):
             assets,
         )
         self.assertIn("manually in KiCad", result["promotion"])
+        git(self.board, "commit", "-m", "adopt pin before promotion")
+        status = self.hw("library", "status")
+        self.assertEqual(status["promotion_review"][self.a],
+                         {"record_changes": [], "cad_changes": []})
+        search = self.hw("part", "search", "--board", self.a)
+        self.assertIn(self.a, search["library"]["matches"])
+        self.assertIn(self.a, search["drafts"]["matches"])
+        self.hw("library", "remove", self.a)
+        self.assertEqual(self.hw("library", "status")["drafts"], [self.b])
+        for path, data in assets.items():
+            if self.b.split("@")[0] in path.as_posix():
+                self.assertEqual((self.board / path).read_bytes(), data)
 
     def test_refresh_replaces_the_selected_board_local_snapshot(self):
         self.hw("library", "add", self.a)

@@ -3,10 +3,24 @@
 import argparse
 import json
 import sys
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
 
-from . import block, board, catalogue, checks, kicad_assets, library, review, tools, workspaces
+from . import block, board, catalogue, checks, drafts, kicad_assets, library, review, tools, workspaces
+
+
+def source_commit():
+    """Report the installed Git origin, never the designer's current directory."""
+    data = distribution("hlupv-hardware").read_text("direct_url.json")
+    origin = json.loads(data) if data else {}
+    if origin.get("vcs_info", {}).get("vcs") == "git":
+        return origin["vcs_info"]["commit_id"]
+    root = Path(__file__).resolve().parents[2]
+    if origin.get("dir_info", {}).get("editable") and (root / ".git").exists():
+        return tools.git(root, "rev-parse", "HEAD") + (
+            "+dirty" if tools.git(root, "status", "--porcelain") else ""
+        )
+    return "unavailable"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -102,9 +116,9 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument("--dry-run", action="store_true")
     parts = commands.add_parser("part", help="create and review components in ecad-library")
     actions = parts.add_subparsers(dest="action", required=True)
-    actions.add_parser("search", help="search catalogue and drafts").add_argument(
-        "query", nargs="+"
-    )
+    search = actions.add_parser("search", help="search catalogue and drafts")
+    search.add_argument("query", nargs="+")
+    search.add_argument("--board", action="store_true", help="search the board pin and its local drafts")
     actions.add_parser("status", help="show local authoring drafts and snapshots")
     actions.add_parser("remote-status", help="query remote draft pull requests separately").add_argument(
         "parts", nargs="*", help="optionally scope to IDs, prefixes or MPNs"
@@ -200,11 +214,22 @@ def parser() -> argparse.ArgumentParser:
 
 
 def part_command(args):
+    if args.action == "search" and args.board:
+        board_root = board.repository(args.directory)
+        dependency = library.status(board_root)
+        if dependency["state"] != "matched" or dependency["dirty"]:
+            raise tools.HardwareError("Restore the clean committed library pin first.")
+        query = " ".join(args.query)
+        return {
+            "pin": dependency["pin"],
+            "library": catalogue.search(board_root / library.LIBRARY, query, context="pin"),
+            "drafts": catalogue.search(board_root / "design/drafts", query, context="board draft"),
+        }
     root = workspaces.select(args.directory, args.workspace)
     if args.action == "new":
         result = catalogue.new(root, args)
         if not args.dry_run and not args.no_submit:
-            record = catalogue.resolve(list(catalogue.records(root)), result["part"])
+            record = catalogue.resolve(list(catalogue.records(root, incomplete={})), result["part"])
             try:
                 result["submission"] = review.submit(root, record, draft=True)
             except (tools.HardwareError, OSError) as exc:
@@ -312,7 +337,8 @@ def execute(args: argparse.Namespace) -> dict:
     if args.command == "profile":
         return profile_command(args)
     if args.command == "doctor":
-        result = {"hw": version("hlupv-hardware"), **tools.doctor()}
+        result = {"hw": version("hlupv-hardware"), "source_commit": source_commit(),
+                  "verifier_commit": review.VERIFIER, **tools.doctor()}
         try:
             result["workspace"] = str(workspaces.select(args.directory, args.workspace))
         except (tools.HardwareError, OSError) as exc:
@@ -348,7 +374,10 @@ def execute(args: argparse.Namespace) -> dict:
         return fabrication.preview_package(root)
     if args.command == "library":
         if args.action == "status":
-            return library.status(root)
+            status = library.status(root)
+            if status["state"] == "matched" and not status["dirty"]:
+                status["promotion_review"] = drafts.promotion_diff(root)
+            return status
         options = {"workspace": args.workspace, "dry_run": args.dry_run}
         if args.action == "sync":
             return library.sync(root, **options)

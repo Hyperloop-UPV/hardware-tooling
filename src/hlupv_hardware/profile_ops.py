@@ -361,6 +361,13 @@ def evaluate(
     proposed = stackup.inspect(next_pcb)[1] if next_pcb != original[pcb] else physical
     gaps = fab.unknowns(profile)
     issues = fab.conflicts(data["required"], build, count)
+    for key, rationale in profile.get("not_applicable", {}).items():
+        # A service exception is meaningful only on a board that omits the process.
+        has_vias = re.search(rb"\(via\s", original[pcb])
+        has_holes = has_vias or re.search(rb"\(drill\s", original[pcb])
+        used = has_vias if key in {"min_via_diameter_mm", "min_annular_ring_mm"} else has_holes
+        if data["required"].get(key) is not None or used:
+            issues.append(f"{key} applies to this board; cannot mark N/A ({rationale}).")
     saved = data.pop("applied", None)
     drift = bool(saved and saved["settings_sha256"] != _digest([old, physical]))
     inputs_hash = _digest([data, profile])
@@ -371,9 +378,8 @@ def evaluate(
         review.append("Review return paths, impedance, isolation, thermal and mechanical limits.")
     if previous and previous.get("sponsorship") != profile.get("sponsorship"):
         review.append(f"Previous sponsorship: {previous.get('sponsorship') or 'none'}")
-    weaker = any(old[k] > new[k] for k in old)
     existing_stackup = physical["stackup"] is not None and physical != proposed
-    protect = drift or (not saved and (weaker or existing_stackup))
+    protect = existing_stackup and (not saved or drift)
     if protect:
         review.append(
             "Managed settings differ. Reconcile in board.json or review --replace-settings."
@@ -382,6 +388,8 @@ def evaluate(
     result = {
         "ok": not (issues or gaps),
         "profile": profile["id"],
+        "qualification": profile["qualification"],
+        "qualification_pending": bool(gaps or profile["qualification"] != "qualified"),
         "service": f"{profile['manufacturer']} / {profile['service']}",
         "sponsorship": profile.get("sponsorship") or "none",
         "notes": profile.get("notes") or "none",
@@ -405,7 +413,13 @@ def evaluate(
     if previous and previous != profile:
         result["profile_changes"] = list(_differences(previous, profile))
     if action == "check":
-        result["ok"] = result["ok"] and not (drift or changes or changed)
+        # Only a weaker hard rule or mismatched construction is unsafe. Application
+        # hashes and routing preferences are provenance/advice, never authorization.
+        hard_keys = {f"rules.{RULE_KEYS.get(k, k.removesuffix('_mm'))}" for k in hard}
+        unmet = sorted(k for k in hard_keys if old[k] < new[k])
+        result["unmet_rules"] = unmet
+        result["native_ok"] = not (issues or unmet or physical != proposed)
+        result["ok"] = result["native_ok"] and not gaps
         return result
     if issues:
         return {**result, "action": "blocked"}

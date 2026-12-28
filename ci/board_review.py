@@ -43,6 +43,10 @@ def review(root, output, repository, sha, tooling_sha, *, allow_drafts=False):
     provisional = dependency.get("drafts", [])
     if provisional and not allow_drafts:
         raise HardwareError("Strict review cannot contain unresolved board-local drafts.")
+    if not allow_drafts:
+        for path in (root / "design/drafts").rglob("*"):
+            if path.is_symlink() or (path.is_file() and (path.name != ".gitkeep" or path.read_bytes().strip())):
+                raise HardwareError(f"Strict review cannot contain draft assets: {path}")
     project, data = board.project(root)
     # A new directory outside the PR checkout prevents old or checked-in files being published.
     output.mkdir()
@@ -92,8 +96,10 @@ def summary(record):
     if record["template_missing_outline"]:
         lines.append("The upstream template intentionally has no outline. This error is expected.")
     profile = result.get("manufacturing")
-    if profile and not profile["ok"]:
+    if profile and not profile.get("native_ok", profile["ok"]):
         lines.append("Manufacturing settings failed verification. See `review.json`.")
+    elif profile and profile.get("qualification_pending"):
+        lines.append("Native constraints checked. Supplier qualification is pending; staging is blocked.")
     elif not profile or "profile" not in profile:
         lines.append("No manufacturer selected. Supplier compatibility is unchecked.")
     else:

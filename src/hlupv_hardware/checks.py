@@ -77,7 +77,7 @@ def check(root: Path, *, output: Path | None = None) -> dict:
         profile = profile_ops.saved_status(root)
         if profile:
             results["manufacturing"] = profile
-            ok = ok and profile["ok"]
+            ok = ok and profile.get("native_ok", profile["ok"])
     return {
         "ok": ok,
         "kicad": version,

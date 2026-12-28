@@ -26,9 +26,23 @@ def _patch(text, edits):
 
 
 def copper_names(count):
-    if count not in (2, 4, 6):
-        raise HardwareError("Select 2, 4 or 6 copper layers in KiCad first.")
+    if count < 2 or count > 32 or count % 2:
+        raise HardwareError("Expected 2–32 even copper layers.")
     return ["F.Cu", *(f"In{i}.Cu" for i in range(1, count - 1)), "B.Cu"]
+
+
+def preview_layers(data):
+    """Drawing export needs only the layer table, never a writable physical stack."""
+    text = data.decode("utf-8-sig")
+    try:
+        span = _sections(text, {"layers"})["layers"]
+        rows = sexp.loads(text[slice(*span)])[1:]
+        layers = [row[1] for row in rows if row[1].endswith(".Cu")]
+    except (KeyError, ValueError, IndexError, AttributeError) as error:
+        raise HardwareError(f"Invalid KiCad layers: {error}") from error
+    if layers != copper_names(len(layers)):
+        raise HardwareError("Unexpected KiCad copper layer order.")
+    return layers
 
 
 def _physical_layers(stackup):
@@ -133,11 +147,13 @@ def inspect(data, construction=None):
         def part(name):
             return text[slice(*parts[name])]
 
-        if sexp.loads(part("version"))[1] != 20260206:
-            raise HardwareError("Open and save the board in KiCad 10 before configuring profiles.")
+        if not 20260206 <= sexp.loads(part("version"))[1] < 20270000:
+            raise HardwareError("Use a supported KiCad 10 board format for manufacturing profiles.")
         layers = [row[1] for row in sexp.loads(part("layers"))[1:] if row[1].endswith(".Cu")]
         if layers != copper_names(len(layers)):
             raise HardwareError("Unexpected KiCad copper layer order.")
+        if len(layers) not in (2, 4, 6):
+            raise HardwareError("Manufacturing profiles support 2, 4 or 6 copper layers.")
         general, setup = part("general"), part("setup")
         thickness = _sections(general, {"thickness"})["thickness"]
         current = {"thickness_mm": float(sexp.loads(general[slice(*thickness)])[1])}

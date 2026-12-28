@@ -1,5 +1,6 @@
 {
   "schema_version": 3,
+  "qualification": "synthetic",
   "id": "example-2l",
   "manufacturer": "Synthetic example — never order",
   "service": "Demonstration only",
